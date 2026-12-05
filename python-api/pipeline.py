@@ -5,7 +5,7 @@ Replaces backfill.py. The stages, in dependency order:
     prices          ingest.prices          raw.daily_prices, dividends, splits
     factor_returns  ingest.factor_returns  raw.factor_returns
     fundamentals    ingest.fundamentals    raw.statement_items, shares, earnings, profiles
-    refresh         warehouse.refresh()    every derived number, then the frontier snapshot
+    refresh         warehouse.refresh()    every derived number, then drift.refresh(), then the frontier snapshot
 
 Each stage is recorded in public.job_runs, which is what the site's freshness
 strip reads. The refresh does in SQL, in a few seconds, what the old
@@ -18,6 +18,7 @@ import logging
 import time
 from typing import Callable
 
+import drift
 import dw
 import frontier
 import ingest
@@ -66,8 +67,20 @@ def fundamentals() -> dict:
 
 def _refresh_warehouse() -> dict:
     started = time.monotonic()
+    drift_error = trades_error = None
     with dw.connect() as conn:
         summary = dw.refresh(conn)
+        # Isolated: a drift failure must not lose the committed warehouse refresh or the frontier.
+        try:
+            summary["drift"] = drift.refresh(conn)
+        except Exception as exc:  # noqa: BLE001 - recorded as a partial run
+            log.exception("drift refresh raised")
+            drift_error = f"drift: {type(exc).__name__}"
+        try:
+            summary["drift_trades"] = drift.snapshot_trades(conn)
+        except Exception as exc:  # noqa: BLE001 - recorded as a partial run
+            log.exception("drift trades raised")
+            trades_error = f"drift trades: {type(exc).__name__}"
     stocks = summary.get("stocks") or 0
     return {
         **summary,
@@ -77,7 +90,7 @@ def _refresh_warehouse() -> dict:
         "rows_fetched": 0,
         "rows_upserted": stocks,
         "duration_seconds": round(time.monotonic() - started, 1),
-        "errors": [],
+        "errors": [e for e in (drift_error, trades_error) if e],
     }
 
 
