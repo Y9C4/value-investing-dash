@@ -320,8 +320,8 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
     counts = {"open": len(rows), "marked": 0, "closed": 0, "missing": 0, "errors": 0}
     for jid, ticker, expiry, legs, planned_exit, notes, next_report in rows:
         try:
-            if today > expiry:
-                # The chain is gone after expiry, so the position settles at intrinsic value on the expiry-day close.
+            if today >= expiry:
+                # The run is after the close, so on and after expiry the position settles at intrinsic value on the expiry-day close.
                 found = dw.query(conn, "select close from raw.daily_prices where ticker = %s and date = %s", (ticker, expiry))
                 if not found:
                     counts["missing"] += 1
@@ -361,8 +361,7 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
                     " on conflict (journal_id, date) do update set spot = excluded.spot, legs = excluded.legs, value = excluded.value",
                     (jid, today, spot, json.dumps(quotes), sum(l["qty"] * q["mid"] for l, q in zip(legs, quotes))),
                 )
-                reason = ("expiry" if today >= expiry
-                          else "planned_exit" if today >= planned_exit
+                reason = ("planned_exit" if today >= planned_exit
                           else "next_report" if next_report and today >= add_sessions(next_report, -1) else None)
                 if reason:
                     # Closing sells what was bought at the bid and buys back what was sold at the ask.
@@ -372,6 +371,7 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
             conn.commit()
             counts["marked"] += 1
         except Exception:  # noqa: BLE001 - one bad row must not stop the rest
+            log.exception("journal row %s failed", jid)
             conn.rollback()
             counts["errors"] += 1
     return counts

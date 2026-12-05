@@ -309,6 +309,17 @@ test("recommended is the best liquid candidate without assignment risk, with a r
   assert.deepEqual(search(setup(), []), { candidates: [], recommended: null, reason: "" })
 })
 
+test("a best tradable trade that is expected to lose money is not recommended", () => {
+  const quotes = fullChain("2027-03-19")
+  const opts = { rvRatio: 1, erp: 0 }
+  const { candidates, recommended, reason } = search(setup(), quotes, opts)
+  const pick = pickRecommended(candidates)
+  assert.ok(pick !== null && !(pick.best.expectedReturn > 0))
+  assert.equal(recommended, null)
+  assert.ok(candidates.every((c) => !c.recommended))
+  assert.ok(reason.startsWith("No edge: the best tradable trade ("))
+})
+
 test("pickRecommended skips illiquid or assignment-risk candidates and returns null when none qualifies", () => {
   const { candidates } = search(setup(), fullChain("2027-03-19"))
   const ok = pickRecommended(candidates)

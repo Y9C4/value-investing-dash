@@ -187,6 +187,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
   const chosenResult = chosenCand?.curve.find((r) => r.h === picked?.h)
   // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
   const rec = useMemo(() => pickRecommended(list), [list])
+  const edge = rec !== null && rec.best.expectedReturn > 0
   const recCell: Cell | null = rec ? { cand: rec, r: rec.best } : null
   const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : recCell
   const kindText = kind === "any" ? "" : `${KINDS.find((k) => k.key === kind)!.text.toLowerCase()} `
@@ -283,7 +284,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
               <PanelTitle>
                 Every strategy at its best hold
                 <Info title="Every strategy at its best hold" side="bottom">
-                  Each structure, expiry and strike choice at the holding period that maximises its expected return on capital at risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best expected return among liquid trades with no assignment risk.
+                  Each structure, expiry and strike choice at the holding period that maximises its expected return on capital at risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best expected return among liquid trades with no assignment risk and an expected return above zero.
                 </Info>
               </PanelTitle>
               <PanelMeta>{Math.min(rows.length, showAll ? rows.length : TOP)} of {rows.length} trades · per contract</PanelMeta>
@@ -550,11 +551,12 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
         <Panel className="max-xl:order-1">
           <PanelHeader>
             <PanelTitle>Verdict</PanelTitle>
-            <PanelMeta>{!rec ? "not recommended" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
+            <PanelMeta>{!rec ? "not recommended" : !edge ? "no edge" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
           </PanelHeader>
           <PanelBody className="flex flex-col gap-4">
             {!rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
-            {rec && (
+            {rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs. It is shown below so you can see why.</p>}
+            {rec && edge && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
                 <span className="font-medium">Recommended: {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}).</span>{" "}
                 {rec === recommended && <span className="text-muted-foreground">{reason}</span>}

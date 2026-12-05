@@ -159,13 +159,19 @@ def test_the_row_closes_when_the_next_report_is_within_a_session():
     assert conn.closes == []
 
 
-def test_a_row_at_its_expiry_closes_at_the_bid_and_ask_with_reason_expiry():
-    conn = JournalConn([debit_spread(planned_exit=date(2026, 12, 20))])
-    counts = drift.journal_mark(conn, ticker_client=ChainTicker, today=EXPIRY)
-    assert counts["closed"] == 1
+def test_a_row_on_its_expiry_day_settles_at_intrinsic_value_on_the_close():
+    conn = JournalConn([debit_spread()], prices={("AAA", EXPIRY): 106.0})
+    counts = drift.journal_mark(conn, ticker_client=lambda t: pytest.fail("no chain on expiry day"), today=EXPIRY)
+    assert (counts["closed"], counts["marked"], counts["missing"]) == (1, 0, 0)
     closed_on, exit_spot, exit_legs, pnl, reason, jid = conn.closes[0]
-    assert (closed_on, exit_spot, reason) == (EXPIRY, 102.0, "expiry")
-    assert [l["exit_price"] for l in json.loads(exit_legs)] == [4.9, 2.1]
+    assert (closed_on, exit_spot, reason) == (EXPIRY, 106.0, "expiry")
+    assert [l["exit_price"] for l in json.loads(exit_legs)] == [6.0, 0.0]
+
+
+def test_a_row_on_its_expiry_day_without_the_close_stays_open_and_notes_it_once():
+    conn = JournalConn([debit_spread()])
+    counts = drift.journal_mark(conn, ticker_client=lambda t: pytest.fail("no chain on expiry day"), today=EXPIRY)
+    assert counts["missing"] == 1 and counts["closed"] == 0 and conn.closes == [] and len(conn.notes) == 1
 
 
 def test_a_row_past_its_expiry_settles_at_intrinsic_value_on_the_expiry_day_close():

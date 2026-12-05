@@ -12,7 +12,7 @@ export async function GET() {
     ? setups.flatMap((setup) => {
         const input = toEngine(setup, study.curve)
         const best = input && search(input.setup, input.quotes, { hedgeMarket: setup.side === "bear" }).recommended
-        if (!best || !(best.best.expectedReturn > 0)) return []
+        if (!best) return []
         const { parts, greekParts, probProfit, p10, p50, p90 } = best.best
         return [
           {

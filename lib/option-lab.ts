@@ -440,6 +440,9 @@ function recommend(ranked: Candidate[]): { recommended: Candidate | null; reason
   if (!top) return { recommended: null, reason: "" }
   const recommended = pickRecommended(ranked)
   if (!recommended) return { recommended: null, reason: "No tradable trade: every candidate fails liquidity or carries assignment risk" }
+  if (!(recommended.best.expectedReturn > 0)) {
+    return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to lose ${(-recommended.best.expectedReturn * 100).toFixed(1)}% of capital at risk after costs` }
+  }
   recommended.recommended = true
   const points = (a: Candidate, b: Candidate) => ((a.best.expectedReturn - b.best.expectedReturn) * 100).toFixed(1)
   if (recommended !== top) {

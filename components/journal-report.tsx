@@ -153,8 +153,8 @@ export function JournalReport({ row, marks, drift }: { row: DriftJournalRow; mar
                   <TableHead className="text-right">Strike</TableHead>
                   <TableHead className="text-right">Entry price</TableHead>
                   <TableHead className="text-right">Entry IV</TableHead>
-                  <TableHead className="text-right">Latest mid</TableHead>
-                  <TableHead className="text-right">Latest IV</TableHead>
+                  <TableHead className="text-right">{row.status === "closed" ? "Exit price" : "Latest mid"}</TableHead>
+                  <TableHead className="text-right">{row.status === "closed" ? "Exit IV" : "Latest IV"}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
