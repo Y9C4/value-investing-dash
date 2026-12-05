@@ -15,7 +15,7 @@ import { ANOMALIES } from "@/lib/anomalies"
 import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { chooseTrades, daysLabel, legsLabel, type Slot } from "@/lib/drift-setups"
+import { chooseTrades, daysLabel, latestRun, legsLabel, type Slot } from "@/lib/drift-setups"
 import { DEFAULTS } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
@@ -95,16 +95,18 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const href = (side: boolean, k: string, t = type) => `?side=${side ? "bear" : "bull"}&kind=${k}${t ? `&type=${t}` : ""}`
 
   const [all, study, recent] = await Promise.all([loadDriftSetups(), loadDriftStudy(), loadDriftRecent()])
+  const latest = latestRun(all)
   const rows = all
     .filter((s) => (s.side === "bear") === bear)
     .map((setup) => {
       const slot: Slot = (study && chooseTrades(setup, study.curve)?.[kind]) || null
-      return { setup, best: slot && slot !== "untradable" ? slot : undefined, untradable: slot === "untradable" }
+      return { setup, best: slot && slot !== "untradable" ? slot : undefined, untradable: slot === "untradable", stale: setup.fetched_at !== latest }
     })
     .sort((a, b) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity))
 
   const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
-  const priced = rows.flatMap((r) => (r.best ? [r.best] : []))
+  // A setup the latest run could not refresh is shown with its old quotes but is not a current recommendation.
+  const priced = rows.flatMap((r) => (r.best && !r.stale ? [r.best] : []))
   const holdDays = median(priced.filter((c) => c.best.expectedReturn > 0).map((c) => c.best.h))
   const fifth = bear ? "Bottom-fifth" : "Top-fifth"
   const stats = [
@@ -219,7 +221,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map(({ setup: s, best, untradable }) => {
+                  {rows.map(({ setup: s, best, untradable, stale }) => {
                     const r = best?.best
                     const gap = !r || !best
                     const dash = (cls?: string) => <TableCell className={cn("font-figure", cls)}>{DASH}</TableCell>
@@ -234,6 +236,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                             {s.ticker}
                           </Link>
                           <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">D{s.decile}</span>
+                          {stale && <span className="ml-2 text-xs text-overvalued">quotes from {shortDate.format(new Date(s.fetched_at))}</span>}
                         </TableCell>
                         <TableCell>
                           <span className="font-figure">{s.days_elapsed} / {WINDOW_DAYS}</span>

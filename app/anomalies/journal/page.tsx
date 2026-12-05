@@ -3,15 +3,16 @@ import Link from "next/link"
 import { Info } from "@/components/info"
 import { JournalForm } from "@/components/journal-form"
 import { ExpectedVsRealised, type ReturnDot } from "@/components/journal-charts"
-import { signClass, todayIso, tradeLabel } from "@/components/journal-format"
+import { signClass, tradeLabel } from "@/components/journal-format"
 import { fmtDate, usd } from "@/components/trade-format"
 import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { loadJournal, loadJournalMarks, type DriftJournalMark } from "@/lib/drift"
+import { loadJournal, loadLatestMarks, type DriftJournalMark } from "@/lib/drift"
 import { daysBetween, pnlToDate } from "@/lib/journal-greeks"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 import { isDataPageEnabled } from "@/lib/market-data-service"
 import { anomalyName } from "@/lib/anomalies"
+import { todayNewYork } from "@/lib/new-york-date"
 import { addSessions } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
@@ -32,10 +33,10 @@ function Th({ label, info, className }: { label: string; info: React.ReactNode; 
 }
 
 export default async function DriftJournalPage() {
-  const [rows, allMarks] = await Promise.all([loadJournal(), loadJournalMarks()])
+  const [rows, allMarks] = await Promise.all([loadJournal(), loadLatestMarks()])
   const latest = new Map<number, DriftJournalMark>()
   for (const m of allMarks) latest.set(m.journal_id, m)
-  const today = todayIso()
+  const today = todayNewYork()
 
   const items = rows.map((row) => {
     const mark = latest.get(row.id)

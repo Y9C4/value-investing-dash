@@ -83,6 +83,7 @@ def _refresh_warehouse() -> dict:
 
         isolated("drift", "drift", lambda: drift.refresh(conn))
         isolated("drift_setups", "drift setups", lambda: drift.snapshot_setups(conn))
+        isolated("drift_calibration", "drift calibration", lambda: drift.refresh_calibration(conn))
         isolated("journal_mark", "drift journal mark", lambda: drift.journal_mark(conn))
         site = os.environ.get("DRIFT_SITE_URL")
         if site:

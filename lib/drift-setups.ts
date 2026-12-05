@@ -57,6 +57,10 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
   }
 }
 
+/** The newest `fetched_at`: the setups carrying it are the latest run's, older ones were not refreshed by it. */
+export const latestRun = (setups: { fetched_at: string }[]) =>
+  setups.reduce<string | null>((max, s) => (!max || s.fetched_at > max ? s.fetched_at : max), null)
+
 /** "Buy $150 call · sell $165 call". */
 export const legsLabel = (legs: Leg[]) =>
   legs.map((l, i) => `${l.qty > 0 ? "buy" : "sell"} $${l.strike} ${l.type === "C" ? "call" : "put"}`.replace(/^./, (c) => (i ? c : c.toUpperCase()))).join(" · ")

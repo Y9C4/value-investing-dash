@@ -3,7 +3,7 @@ import { cache } from "react"
 import { mergeJournal } from "@/lib/journal-merge"
 import { serviceRows } from "@/lib/journal-service"
 import { isDataPageEnabled } from "@/lib/market-data-service"
-import { selectRows } from "@/lib/supabase"
+import { selectAllRows, selectRows } from "@/lib/supabase"
 import { REVALIDATE_SECONDS, VALUATIONS_CACHE_TAG } from "@/lib/universe"
 
 /** Mean cumulative abnormal return (a fraction) of one surprise decile, `day` trading days from the report. */
@@ -88,17 +88,20 @@ export type DriftRecent = Pick<
 > & { decile: number }
 
 const next = { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] }
+// Zero revalidate is how `selectRows` asks for `no-store`.
+const cacheFor = (fresh?: boolean) => (fresh ? { revalidate: 0 } : next)
 
-/** Null when Supabase is unconfigured, unreachable, or the study views are empty. */
-export async function loadDriftStudy(): Promise<{
+/** Null when Supabase is unconfigured, unreachable, or the study views are empty; `fresh` skips the data cache. */
+export async function loadDriftStudy(fresh?: boolean): Promise<{
   curve: DriftCurvePoint[]
   spread: DriftSpread[]
   sides: DriftSide[]
 } | null> {
+  const cache = cacheFor(fresh)
   const [curve, spread, sides] = await Promise.all([
-    selectRows<DriftCurvePoint>("drift_curve", "select=*&order=decile,day", next),
-    selectRows<DriftSpread>("drift_spread", "select=*&order=horizon", next),
-    selectRows<DriftSide>("drift_sides", "select=*&order=side,horizon", next),
+    selectRows<DriftCurvePoint>("drift_curve", "select=*&order=decile,day", cache),
+    selectRows<DriftSpread>("drift_spread", "select=*&order=horizon", cache),
+    selectRows<DriftSide>("drift_sides", "select=*&order=side,horizon", cache),
   ])
   return curve?.length && spread?.length ? { curve, spread, sides: sides ?? [] } : null
 }
@@ -117,10 +120,15 @@ export async function loadLatestDrift(ticker: string): Promise<LatestDrift | nul
   return rows?.[0] ?? null
 }
 
-/** Empty when Supabase is unconfigured or the `drift_setups` view is missing or empty. */
-export async function loadDriftSetups(ticker?: string): Promise<DriftSetup[]> {
+/** Empty when Supabase is unconfigured or the `drift_setups` view is missing or empty; `fresh` skips the data cache. */
+export async function loadDriftSetups(ticker?: string, fresh?: boolean): Promise<DriftSetup[]> {
   const filter = ticker ? `&ticker=eq.${encodeURIComponent(ticker)}` : ""
-  return (await selectRows<DriftSetup>("drift_setups", `select=*&order=ticker${filter}`, next)) ?? []
+  return (await selectRows<DriftSetup>("drift_setups", `select=*&order=ticker${filter}`, cacheFor(fresh))) ?? []
+}
+
+/** When the newest snapshot run wrote: setups older than this were not refreshed by it. Null when there are none. */
+export async function loadLatestRun(): Promise<string | null> {
+  return (await selectRows<{ fetched_at: string }>("drift_setups", "select=fetched_at&order=fetched_at.desc&limit=1", next))?.[0]?.fetched_at ?? null
 }
 
 /** Top- and bottom-fifth announcements still inside their 60-session window. */
@@ -152,7 +160,9 @@ export type DriftJournalRow = {
   contracts: number
   opened_on: string
   entry_spot: number
-  planned_exit: string | null
+  planned_exit: string
+  /** The next report when the trade was logged; null for a manual row whose setup was not in the database. */
+  next_report: string | null
   expected_return: number | null
   expected: {
     parts: { carry: number; cash: number; market: number; drift: number; costs: number }
@@ -184,7 +194,7 @@ const manualRows = cache(() => serviceRows<DriftJournalRow>("/drift/journal?sour
 /** Newest first; empty when Supabase is unconfigured or the view is missing. */
 export async function loadJournal(): Promise<DriftJournalRow[]> {
   const [paper, manual] = await Promise.all([
-    selectRows<DriftJournalRow>("drift_journal", "select=*&order=opened_on.desc,id.desc", next),
+    selectAllRows<DriftJournalRow>("drift_journal", "select=*&order=opened_on.desc,id.desc", next),
     manualRows(),
   ])
   return mergeJournal(paper ?? [], manual, isDataPageEnabled())
@@ -195,16 +205,17 @@ export async function loadJournalRow(id: number): Promise<DriftJournalRow | null
   return paper ?? (await manualRows()).find((r) => r.id === id) ?? null
 }
 
-const byMark = (a: DriftJournalMark, b: DriftJournalMark) => a.journal_id - b.journal_id || a.date.localeCompare(b.date)
+/** One row's marks, oldest first. */
+export async function loadJournalMarks(id: number): Promise<DriftJournalMark[]> {
+  const paper = (await selectAllRows<DriftJournalMark>("drift_journal_marks", `select=*&journal_id=eq.${id}&order=date`, next)) ?? []
+  return paper.length ? paper : serviceRows<DriftJournalMark>(`/drift/journal/${id}/marks`)
+}
 
-/** Marks oldest first, for one row or (no id) every row. */
-export async function loadJournalMarks(id?: number): Promise<DriftJournalMark[]> {
-  const filter = id === undefined ? "" : `&journal_id=eq.${id}`
-  const paper = (await selectRows<DriftJournalMark>("drift_journal_marks", `select=*&order=journal_id,date${filter}`, next)) ?? []
-  if (id !== undefined && paper.length) return paper
-  const ids = id === undefined ? (await manualRows()).map((r) => r.id) : [id]
-  const manual = (await Promise.all(ids.map((i) => serviceRows<DriftJournalMark>(`/drift/journal/${i}/marks`)))).flat()
-  return [...paper, ...manual].sort(byMark)
+/** The newest mark of every row that has one, for the list page. */
+export async function loadLatestMarks(): Promise<DriftJournalMark[]> {
+  const paper = (await selectAllRows<DriftJournalMark>("drift_journal_latest_marks", "select=*&order=journal_id", next)) ?? []
+  const manual = await Promise.all((await manualRows()).map(async (r) => (await serviceRows<DriftJournalMark>(`/drift/journal/${r.id}/marks`)).at(-1)))
+  return [...paper, ...manual.filter((m) => m !== undefined)]
 }
 
 export async function loadCalibration(): Promise<DriftCalibrationRow[]> {

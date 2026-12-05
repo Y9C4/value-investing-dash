@@ -16,7 +16,7 @@ const base: DriftJournalRow = {
   legs: [{ type: "C", strike: 100, qty: 1, entry_price: price("C", 100, 100, 0.3, 90), entry_iv: 0.3 }],
   contracts: 1, opened_on: "2026-12-05", entry_spot: 100, planned_exit: "2027-01-04", expected_return: 0.1,
   expected: { parts: { carry: 0, cash: 0, market: 0, drift: 0, costs: 0 }, greekParts: { delta: 3, gamma: 0.2, theta: -1, vega: 0, residual: 0 }, probProfit: 0.5, p10: -1, p50: 0, p90: 1 },
-  entry_greeks: null, status: "open", closed_on: null, exit_spot: null, exit_legs: null, realized_pnl: null, close_reason: null, notes: null, anomaly: "earnings-drift",
+  entry_greeks: null, next_report: null, status: "open", closed_on: null, exit_spot: null, exit_legs: null, realized_pnl: null, close_reason: null, notes: null, anomaly: "earnings-drift",
 }
 const mark = (date: string, spot: number, legs: { mid: number; iv: number }[], value: number): DriftJournalMark => ({
   journal_id: 1, date, spot, legs: legs.map((l) => ({ bid: l.mid, ask: l.mid, ...l })), value,
@@ -52,6 +52,22 @@ test("a spread with a short leg flips that leg's effects", () => {
   assert.equal(capitalAtRisk(row.legs), row.legs[0].entry_price - row.legs[1].entry_price)
   // Same vol and a small move: the unexplained part is small next to the gross.
   assert.ok(Math.abs(e.errorPct!) < 0.1)
+})
+
+test("capital at risk follows the long and short roles, whatever the leg order", () => {
+  const leg = (type: "C" | "P", qty: 1 | -1, strike: number, entry_price: number) => ({ type, qty, strike, entry_price, entry_iv: null })
+  const cases: [string, ReturnType<typeof leg>[], number][] = [
+    ["call", [leg("C", 1, 100, 4)], 4],
+    ["put", [leg("P", 1, 100, 3)], 3],
+    ["bull call spread", [leg("C", 1, 100, 4), leg("C", -1, 110, 1.5)], 2.5],
+    ["bear put spread", [leg("P", 1, 110, 4), leg("P", -1, 100, 1.5)], 2.5],
+    ["bull put spread", [leg("P", -1, 110, 5), leg("P", 1, 100, 2)], 7],
+    ["bear call spread", [leg("C", -1, 100, 5), leg("C", 1, 110, 2)], 7],
+  ]
+  for (const [, legs, risk] of cases) {
+    close(capitalAtRisk(legs), risk, 1e-12)
+    close(capitalAtRisk([...legs].reverse()), risk, 1e-12)
+  }
 })
 
 test("a closed row decomposes from its exit legs and realised pnl", () => {

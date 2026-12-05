@@ -17,7 +17,7 @@ import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/componen
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { daysLabel, legsLabel } from "@/lib/drift-setups"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { DEFAULTS, kindOf, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { DEFAULTS, kindOf, pickRecommended, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -185,8 +185,11 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
 
   const chosenCand = picked && list.find((c) => key(c) === picked.id)
   const chosenResult = chosenCand?.curve.find((r) => r.h === picked?.h)
-  const recCell: Cell | null = recommended && list.includes(recommended) ? { cand: recommended, r: recommended.best } : null
-  const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : (recCell ?? (!recommended && list[0] ? { cand: list[0], r: list[0].best } : optimal))
+  // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
+  const rec = useMemo(() => pickRecommended(list), [list])
+  const recCell: Cell | null = rec ? { cand: rec, r: rec.best } : null
+  const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : recCell
+  const kindText = kind === "any" ? "" : `${KINDS.find((k) => k.key === kind)!.text.toLowerCase()} `
   const same = (a: Cell, b: Cell | null) => b !== null && key(a.cand) === key(b.cand) && a.r.h === b.r.h
   const isSel = (cell: Cell) => same(cell, sel)
 
@@ -256,11 +259,11 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
     </Panel>
   )
 
-  if (!sel) {
+  if (!list.length) {
     return (
       <div className="flex flex-col gap-6">
         {controls}
-        <p className="text-sm text-muted-foreground">No {kind === "any" ? "option" : KINDS.find((k) => k.key === kind)!.text.toLowerCase()} for {ticker} passes the liquidity filters.</p>
+        <p className="text-sm text-muted-foreground">No {kind === "any" ? "option" : kindText.trim()} for {ticker} passes the liquidity filters.</p>
       </div>
     )
   }
@@ -390,190 +393,202 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
             </PanelBody>
           </Panel>
 
-          <Panel>
-            <PanelHeader>
-              <PanelTitle>
-                Where decay overtakes drift
-                <Info title="Where decay overtakes drift" side="bottom">
-                  The selected trade&rsquo;s expected return if sold after each number of trading days, split into what drives it. The line is the total. The best exit is where holding one more day stops adding to it: the drift gained no longer covers the time decay. Sources splits it by where the money comes from; Greeks splits it by the position&rsquo;s buy-date delta, gamma, theta and vega.
-                </Info>
-              </PanelTitle>
-              <div className="flex flex-wrap items-center gap-3">
-                <PanelMeta>{legsLabel(sel.cand.legs)} · {fmtDate(sel.cand.expiry)}</PanelMeta>
-                <Segmented label="Split by" value={mode} options={MODES} onChange={setMode} />
-              </div>
-            </PanelHeader>
-            <PanelBody>
-              <ChartContainer
-                config={CHART_CONFIG}
-                className="aspect-auto h-72 w-full"
-                role="img"
-                aria-label={`Chart of expected return against trading days held for ${legsLabel(sel.cand.legs)}, split into ${defs.map((p) => p.label.toLowerCase()).join(", ")}. The best exit is after ${bestExit} days.`}
-              >
-                <ComposedChart key={mode} data={parts} stackOffset="sign" margin={{ left: 4, right: 12, top: 20, bottom: 12 }}>
-                  <CartesianGrid vertical={false} stroke="var(--color-grid)" />
-                  <ReferenceLine y={0} stroke="var(--color-axis)" />
-                  <XAxis
-                    dataKey="h"
-                    type="category"
-                    tickLine={false}
-                    axisLine={false}
-                    tickMargin={6}
-                    label={{ value: "Trading days held", position: "insideBottom", offset: -8, fill: "var(--color-muted-foreground)", fontSize: 11 }}
-                    height={44}
-                  />
-                  <YAxis tickLine={false} axisLine={false} width={48} tickFormatter={(v: number) => formatSignedPct(v, 0)} />
-                  <ChartTooltip
-                    cursor={{ fill: "var(--color-muted)", opacity: 0.4 }}
-                    content={
-                      <ChartTooltipContent
-                        labelFormatter={(_, payload) => `Sold after ${payload?.[0]?.payload?.h} days`}
-                        formatter={(value, name) => (
-                          <span className="flex w-full justify-between gap-4">
-                            <span className="text-muted-foreground">{name === "total" ? "Total" : CHART_CONFIG[String(name)]?.label}</span>
-                            <span className="font-figure">{formatSignedPct(Number(value), 1)}</span>
-                          </span>
-                        )}
+          {sel && (
+            <>
+              <Panel>
+                <PanelHeader>
+                  <PanelTitle>
+                    Where decay overtakes drift
+                    <Info title="Where decay overtakes drift" side="bottom">
+                      The selected trade&rsquo;s expected return if sold after each number of trading days, split into what drives it. The line is the total. The best exit is where holding one more day stops adding to it: the drift gained no longer covers the time decay. Sources splits it by where the money comes from; Greeks splits it by the position&rsquo;s buy-date delta, gamma, theta and vega.
+                    </Info>
+                  </PanelTitle>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PanelMeta>{legsLabel(sel.cand.legs)} · {fmtDate(sel.cand.expiry)}</PanelMeta>
+                    <Segmented label="Split by" value={mode} options={MODES} onChange={setMode} />
+                  </div>
+                </PanelHeader>
+                <PanelBody>
+                  <ChartContainer
+                    config={CHART_CONFIG}
+                    className="aspect-auto h-72 w-full"
+                    role="img"
+                    aria-label={`Chart of expected return against trading days held for ${legsLabel(sel.cand.legs)}, split into ${defs.map((p) => p.label.toLowerCase()).join(", ")}. The best exit is after ${bestExit} days.`}
+                  >
+                    <ComposedChart key={mode} data={parts} stackOffset="sign" margin={{ left: 4, right: 12, top: 20, bottom: 12 }}>
+                      <CartesianGrid vertical={false} stroke="var(--color-grid)" />
+                      <ReferenceLine y={0} stroke="var(--color-axis)" />
+                      <XAxis
+                        dataKey="h"
+                        type="category"
+                        tickLine={false}
+                        axisLine={false}
+                        tickMargin={6}
+                        label={{ value: "Trading days held", position: "insideBottom", offset: -8, fill: "var(--color-muted-foreground)", fontSize: 11 }}
+                        height={44}
                       />
-                    }
-                  />
-                  {defs.map((p) => (
-                    <Bar
-                      key={p.key}
-                      dataKey={p.key}
-                      stackId="parts"
-                      fill={p.color}
-                      fillOpacity={p.hollow ? 0.25 : 1}
-                      stroke={p.hollow ? p.color : undefined}
-                      strokeWidth={p.hollow ? 1.5 : 0}
-                      isAnimationActive={false}
-                    />
-                  ))}
-                  <Line dataKey="total" type="linear" stroke="var(--color-foreground)" strokeWidth={2} dot={{ r: 2.5 }} activeDot={{ r: 4 }} isAnimationActive={false} />
-                  <ReferenceLine
-                    x={bestExit}
-                    stroke="var(--color-foreground)"
-                    strokeDasharray="4 3"
-                    label={{ value: "Best exit", position: "top", fill: "var(--color-foreground)", fontSize: 11 }}
-                  />
-                </ComposedChart>
-              </ChartContainer>
-              <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                {defs.map((p) => (
-                  <span key={p.key} className="flex items-center gap-1.5">
-                    <span
-                      className="size-2 shrink-0 rounded-[2px]"
-                      style={{ background: p.color, opacity: p.hollow ? 0.35 : 1, outline: p.hollow ? `1.5px solid ${p.color}` : undefined }}
-                      aria-hidden="true"
-                    />
-                    {p.label}
-                    <Info title={p.label} side="bottom">{PART_INFO[p.key as keyof typeof PART_INFO]}</Info>
-                  </span>
-                ))}
-                <span className="flex items-center gap-1.5">
-                  <span className="h-0.5 w-3 shrink-0 bg-foreground" aria-hidden="true" />
-                  Total
-                </span>
-              </p>
-            </PanelBody>
-          </Panel>
-
-          <Panel>
-            <PanelHeader>
-              <PanelTitle>Trade detail</PanelTitle>
-              <PanelMeta>{legsLabel(sel.cand.legs)} · {fmtDate(sel.cand.expiry)}</PanelMeta>
-            </PanelHeader>
-            <PanelBody className="flex flex-col gap-4">
-              <ul className="flex flex-col gap-0.5 text-sm">
-                {sel.cand.legs.map((l) => (
-                  <li key={`${l.qty}${l.strike}`} className="flex justify-between gap-4">
-                    <span>{l.qty > 0 ? "Buy" : "Sell"} ${l.strike} {l.type === "C" ? "call" : "put"}, {fmtDate(sel.cand.expiry)}</span>
-                    <span className="font-figure text-muted-foreground">
-                      {usd(l.bid, 2)} / {usd(l.ask, 2)} · IV {formatPct(l.iv, 0)}
+                      <YAxis tickLine={false} axisLine={false} width={48} tickFormatter={(v: number) => formatSignedPct(v, 0)} />
+                      <ChartTooltip
+                        cursor={{ fill: "var(--color-muted)", opacity: 0.4 }}
+                        content={
+                          <ChartTooltipContent
+                            labelFormatter={(_, payload) => `Sold after ${payload?.[0]?.payload?.h} days`}
+                            formatter={(value, name) => (
+                              <span className="flex w-full justify-between gap-4">
+                                <span className="text-muted-foreground">{name === "total" ? "Total" : CHART_CONFIG[String(name)]?.label}</span>
+                                <span className="font-figure">{formatSignedPct(Number(value), 1)}</span>
+                              </span>
+                            )}
+                          />
+                        }
+                      />
+                      {defs.map((p) => (
+                        <Bar
+                          key={p.key}
+                          dataKey={p.key}
+                          stackId="parts"
+                          fill={p.color}
+                          fillOpacity={p.hollow ? 0.25 : 1}
+                          stroke={p.hollow ? p.color : undefined}
+                          strokeWidth={p.hollow ? 1.5 : 0}
+                          isAnimationActive={false}
+                        />
+                      ))}
+                      <Line dataKey="total" type="linear" stroke="var(--color-foreground)" strokeWidth={2} dot={{ r: 2.5 }} activeDot={{ r: 4 }} isAnimationActive={false} />
+                      <ReferenceLine
+                        x={bestExit}
+                        stroke="var(--color-foreground)"
+                        strokeDasharray="4 3"
+                        label={{ value: "Best exit", position: "top", fill: "var(--color-foreground)", fontSize: 11 }}
+                      />
+                    </ComposedChart>
+                  </ChartContainer>
+                  <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    {defs.map((p) => (
+                      <span key={p.key} className="flex items-center gap-1.5">
+                        <span
+                          className="size-2 shrink-0 rounded-[2px]"
+                          style={{ background: p.color, opacity: p.hollow ? 0.35 : 1, outline: p.hollow ? `1.5px solid ${p.color}` : undefined }}
+                          aria-hidden="true"
+                        />
+                        {p.label}
+                        <Info title={p.label} side="bottom">{PART_INFO[p.key as keyof typeof PART_INFO]}</Info>
+                      </span>
+                    ))}
+                    <span className="flex items-center gap-1.5">
+                      <span className="h-0.5 w-3 shrink-0 bg-foreground" aria-hidden="true" />
+                      Total
                     </span>
-                  </li>
-                ))}
-              </ul>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
-                <Fact label="Max gain" info="The most the trade can make per contract at expiry. A long call or put has no practical cap." value={sel.r.maxGain === null ? "Unlimited" : usd(sel.r.maxGain * 100)} />
-                <Fact label="Max loss" info="The most the trade can lose per contract if held to expiry." value={usd(sel.r.maxLoss * 100)} />
-                <Fact
-                  label="Break-even move"
-                  info="How far the stock must move from today by the sell date for the position to repay its cost. Negative for a put."
-                  value={sel.r.breakevenMove === null ? DASH : formatSignedPct(sel.r.breakevenMove, 1)}
-                />
-                <Fact label="Flags" info="Assignment risk: a sold leg is already in the money, so it can be exercised against you early. Wide market: a leg's bid-ask gap is over 10% of its mid price." value={<Flags flags={sel.r.flags} />} />
-                <Fact label="Liquidity" info="0 to 100, from the widest bid-ask gap and the thinnest open interest among the legs. Under 40 is thin." value={`${sel.r.liquidity} / 100`} />
-                <Fact label="Bad case (p10)" info="One modelled outcome in ten is worse than this return." value={formatSignedPct(sel.r.p10, 0)} />
-                <Fact label="Median (p50)" info="Half of modelled outcomes are better than this return and half worse." value={formatSignedPct(sel.r.p50, 0)} />
-                <Fact label="Good case (p90)" info="One modelled outcome in ten is better than this return." value={formatSignedPct(sel.r.p90, 0)} />
-              </dl>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-5">
-                <Fact label="Delta" info="Shares of stock the position behaves like, per contract. Positive gains when the stock rises." value={fixed(sel.r.greeks.delta * 100, 1)} />
-                <Fact label="Gamma" info="How many shares delta changes by for each $1 move in the stock, per contract." value={fixed(sel.r.greeks.gamma * 100, 2)} />
-                <Fact label="Theta / day" info="Dollars the position loses to the passing of one calendar day, per contract, if nothing else moves. Positive for a credit spread." value={usd(sel.r.greeks.theta * 100, 2)} />
-                <Fact
-                  label="Delta / |theta|"
-                  info="Directional exposure per dollar of daily decay. Not the ranking: it ignores price and payoff, blows up when theta is near zero, and says nothing about liquidity."
-                  value={sel.r.deltaPerTheta === null ? DASH : fixed(sel.r.deltaPerTheta, 1)}
-                />
-                <Fact label="Vega / pt" info="Dollars gained per contract if implied volatility rises one percentage point." value={usd(sel.r.greeks.vega * 100, 2)} />
-              </dl>
-            </PanelBody>
-          </Panel>
+                  </p>
+                </PanelBody>
+              </Panel>
+
+              <Panel>
+                <PanelHeader>
+                  <PanelTitle>Trade detail</PanelTitle>
+                  <PanelMeta>{legsLabel(sel.cand.legs)} · {fmtDate(sel.cand.expiry)}</PanelMeta>
+                </PanelHeader>
+                <PanelBody className="flex flex-col gap-4">
+                  <ul className="flex flex-col gap-0.5 text-sm">
+                    {sel.cand.legs.map((l) => (
+                      <li key={`${l.qty}${l.strike}`} className="flex justify-between gap-4">
+                        <span>{l.qty > 0 ? "Buy" : "Sell"} ${l.strike} {l.type === "C" ? "call" : "put"}, {fmtDate(sel.cand.expiry)}</span>
+                        <span className="font-figure text-muted-foreground">
+                          {usd(l.bid, 2)} / {usd(l.ask, 2)} · IV {formatPct(l.iv, 0)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                    <Fact label="Max gain" info="The most the trade can make per contract at expiry. A long call or put has no practical cap." value={sel.r.maxGain === null ? "Unlimited" : usd(sel.r.maxGain * 100)} />
+                    <Fact label="Max loss" info="The most the trade can lose per contract if held to expiry." value={usd(sel.r.maxLoss * 100)} />
+                    <Fact
+                      label="Break-even move"
+                      info="How far the stock must move from today by the sell date for the position to repay its cost. Negative for a put."
+                      value={sel.r.breakevenMove === null ? DASH : formatSignedPct(sel.r.breakevenMove, 1)}
+                    />
+                    <Fact label="Flags" info="Assignment risk: a sold leg is already in the money, so it can be exercised against you early. Wide market: a leg's bid-ask gap is over 10% of its mid price." value={<Flags flags={sel.r.flags} />} />
+                    <Fact label="Liquidity" info="0 to 100, from the widest bid-ask gap and the thinnest open interest among the legs. Under 40 is thin." value={`${sel.r.liquidity} / 100`} />
+                    <Fact label="Bad case (p10)" info="One modelled outcome in ten is worse than this return." value={formatSignedPct(sel.r.p10, 0)} />
+                    <Fact label="Median (p50)" info="Half of modelled outcomes are better than this return and half worse." value={formatSignedPct(sel.r.p50, 0)} />
+                    <Fact label="Good case (p90)" info="One modelled outcome in ten is better than this return." value={formatSignedPct(sel.r.p90, 0)} />
+                  </dl>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-5">
+                    <Fact label="Delta" info="Shares of stock the position behaves like, per contract. Positive gains when the stock rises." value={fixed(sel.r.greeks.delta * 100, 1)} />
+                    <Fact label="Gamma" info="How many shares delta changes by for each $1 move in the stock, per contract." value={fixed(sel.r.greeks.gamma * 100, 2)} />
+                    <Fact label="Theta / day" info="Dollars the position loses to the passing of one calendar day, per contract, if nothing else moves. Positive for a credit spread." value={usd(sel.r.greeks.theta * 100, 2)} />
+                    <Fact
+                      label="Delta / |theta|"
+                      info="Directional exposure per dollar of daily decay. Not the ranking: it ignores price and payoff, blows up when theta is near zero, and says nothing about liquidity."
+                      value={sel.r.deltaPerTheta === null ? DASH : fixed(sel.r.deltaPerTheta, 1)}
+                    />
+                    <Fact label="Vega / pt" info="Dollars gained per contract if implied volatility rises one percentage point." value={usd(sel.r.greeks.vega * 100, 2)} />
+                  </dl>
+                </PanelBody>
+              </Panel>
+            </>
+          )}
         </section>
 
-        <section aria-labelledby="risk" className="flex min-w-0 flex-col gap-3 max-xl:order-5">
-          <h3 id="risk" className="font-heading text-xl leading-snug">Risk</h3>
-          <TradePayoff legs={sel.cand.legs} expiry={sel.cand.expiry} r={sel.r} spot={setup.spot} rate={setup.rate} ivShift={ivShift} />
-        </section>
+        {sel && (
+          <>
+            <section aria-labelledby="risk" className="flex min-w-0 flex-col gap-3 max-xl:order-5">
+              <h3 id="risk" className="font-heading text-xl leading-snug">Risk</h3>
+              <TradePayoff legs={sel.cand.legs} expiry={sel.cand.expiry} r={sel.r} spot={setup.spot} rate={setup.rate} ivShift={ivShift} />
+            </section>
 
-        <section aria-labelledby="chain" className="flex min-w-0 flex-col gap-6 max-xl:order-8">
-          <h3 id="chain" className="font-heading text-xl leading-snug">Chain detail</h3>
-          <ChainHeatmap quotes={quotes} spot={setup.spot} legs={sel.cand.legs} expiry={sel.cand.expiry} />
-          <SmileTerm quotes={quotes} spot={setup.spot} expiry={sel.cand.expiry} nextReport={setup.nextReport} />
-        </section>
+            <section aria-labelledby="chain" className="flex min-w-0 flex-col gap-6 max-xl:order-8">
+              <h3 id="chain" className="font-heading text-xl leading-snug">Chain detail</h3>
+              <ChainHeatmap quotes={quotes} spot={setup.spot} legs={sel.cand.legs} expiry={sel.cand.expiry} />
+              <SmileTerm quotes={quotes} spot={setup.spot} expiry={sel.cand.expiry} nextReport={setup.nextReport} />
+            </section>
+          </>
+        )}
       </div>
 
       <div className="contents xl:sticky xl:top-14 xl:col-start-2 xl:row-start-1 xl:flex xl:max-h-[calc(100vh-4.5rem)] xl:flex-col xl:gap-6 xl:overflow-y-auto print:static print:max-h-none print:overflow-visible">
         <Panel className="max-xl:order-1">
           <PanelHeader>
             <PanelTitle>Verdict</PanelTitle>
-            <PanelMeta>{!recommended ? "not recommended" : same(sel, recCell) ? "recommended" : same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : daysLabel(sel.r.h)}</PanelMeta>
+            <PanelMeta>{!rec ? "not recommended" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
           </PanelHeader>
           <PanelBody className="flex flex-col gap-4">
-            {!recommended && reason && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">{reason}</p>}
-            {recommended && (
+            {!rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
+            {rec && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
-                <span className="font-medium">Recommended: {legsLabel(recommended.legs)}, {fmtDate(recommended.expiry)} ({recommended.structure}).</span>{" "}
-                <span className="text-muted-foreground">{reason}</span>
+                <span className="font-medium">Recommended: {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}).</span>{" "}
+                {rec === recommended && <span className="text-muted-foreground">{reason}</span>}
               </p>
             )}
           </PanelBody>
         </Panel>
 
-        <Panel className="max-xl:order-2">
-          <PanelHeader>
-            <PanelTitle>Selected trade</PanelTitle>
-            <PanelMeta>{legsLabel(sel.cand.legs)} · {fmtDate(sel.cand.expiry)}</PanelMeta>
-          </PanelHeader>
-          <PanelBody>
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <Fact
-                label={credit ? "Credit" : "Cost"}
-                info="Net amount per share times 100 (one contract covers 100 shares), at the ask for what you buy and the bid for what you sell. For a credit spread it is money received up front."
-                value={usd(Math.abs(sel.r.entryCost) * 100)}
-              />
-              <Fact label="Capital at risk" info="The most you can lose per contract by holding to expiry: the debit paid, or for a credit spread the strike width minus the credit. Expected return is measured against it." value={usd(sel.r.capitalAtRisk * 100)} />
-              <Fact label="Expected return" info="Average return on capital at risk at the sell date, after paying the bid-ask gap in and out, under the controls above." value={formatSignedPct(sel.r.expectedReturn, 1)} className={tone(sel.r.expectedReturn)} />
-              <Fact label="Chance of profit" info="The share of modelled outcomes in which the trade sells for more than it cost, or for a credit spread, for more than it was sold for." value={formatPct(sel.r.probProfit, 0)} />
-              <Fact label="Buy by" info="The next session after the latest price data." value={fmtDate(setup.entryDate)} />
-              <Fact label="Sell on" info="The session after the chosen number of trading days held." value={`${fmtDate(sel.r.exitDate)} · ${daysLabel(sel.r.h)}`} />
-            </dl>
-          </PanelBody>
-        </Panel>
+        {sel && (
+          <>
+            <Panel className="max-xl:order-2">
+              <PanelHeader>
+                <PanelTitle>Selected trade</PanelTitle>
+                <PanelMeta>{legsLabel(sel.cand.legs)} · {fmtDate(sel.cand.expiry)}</PanelMeta>
+              </PanelHeader>
+              <PanelBody>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                  <Fact
+                    label={credit ? "Credit" : "Cost"}
+                    info="Net amount per share times 100 (one contract covers 100 shares), at the ask for what you buy and the bid for what you sell. For a credit spread it is money received up front."
+                    value={usd(Math.abs(sel.r.entryCost) * 100)}
+                  />
+                  <Fact label="Capital at risk" info="The most you can lose per contract by holding to expiry: the debit paid, or for a credit spread the strike width minus the credit. Expected return is measured against it." value={usd(sel.r.capitalAtRisk * 100)} />
+                  <Fact label="Expected return" info="Average return on capital at risk at the sell date, after paying the bid-ask gap in and out, under the controls above." value={formatSignedPct(sel.r.expectedReturn, 1)} className={tone(sel.r.expectedReturn)} />
+                  <Fact label="Chance of profit" info="The share of modelled outcomes in which the trade sells for more than it cost, or for a credit spread, for more than it was sold for." value={formatPct(sel.r.probProfit, 0)} />
+                  <Fact label="Buy by" info="The next session after the latest price data." value={fmtDate(setup.entryDate)} />
+                  <Fact label="Sell on" info="The session after the chosen number of trading days held." value={`${fmtDate(sel.r.exitDate)} · ${daysLabel(sel.r.h)}`} />
+                </dl>
+              </PanelBody>
+            </Panel>
 
-        <TradePlan ticker={ticker} setup={setup} cand={sel.cand} r={sel.r} ivShift={ivShift} selKey={`${key(sel.cand)}|${sel.r.h}`} sizingClass="max-xl:order-6" ticketClass="max-xl:order-7" />
+            <TradePlan ticker={ticker} setup={setup} cand={sel.cand} r={sel.r} ivShift={ivShift} selKey={`${key(sel.cand)}|${sel.r.h}`} sizingClass="max-xl:order-6" ticketClass="max-xl:order-7" />
+          </>
+        )}
       </div>
     </div>
   )

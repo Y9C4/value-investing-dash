@@ -8,20 +8,11 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel"
-import { parseManualTrade } from "@/lib/drift-journal"
+import { parseManualTrade, STRUCTURES } from "@/lib/drift-journal"
+import { todayNewYork } from "@/lib/new-york-date"
 
-// Each structure fixes its legs' type and side, so the form asks only for strikes and prices.
-const STRUCTURES = {
-  call: { side: "bull", legs: [["C", 1]] },
-  "bull call spread": { side: "bull", legs: [["C", 1], ["C", -1]] },
-  "bull put spread": { side: "bull", legs: [["P", -1], ["P", 1]] },
-  put: { side: "bear", legs: [["P", 1]] },
-  "bear put spread": { side: "bear", legs: [["P", 1], ["P", -1]] },
-  "bear call spread": { side: "bear", legs: [["C", -1], ["C", 1]] },
-} as const
 type Structure = keyof typeof STRUCTURES
 
-const today = () => new Date().toISOString().slice(0, 10)
 const field = "flex flex-col gap-1"
 const num = (v: string) => (v.trim() === "" ? undefined : Number(v))
 
@@ -53,7 +44,7 @@ export function JournalForm() {
       contracts: num(get("contracts")),
       opened_on: get("opened_on"),
       entry_spot: num(get("entry_spot")),
-      planned_exit: get("planned_exit") || null,
+      planned_exit: get("planned_exit"),
       notes: get("notes") || null,
     })
     setDone(false)
@@ -96,9 +87,9 @@ export function JournalForm() {
             </select>
           </div>
           <div className={field}><Label htmlFor="report_date">Report date</Label><Input id="report_date" name="report_date" type="date" /></div>
-          <div className={field}><Label htmlFor="opened_on">Opened</Label><Input id="opened_on" name="opened_on" type="date" defaultValue={today()} /></div>
+          <div className={field}><Label htmlFor="opened_on">Opened</Label><Input id="opened_on" name="opened_on" type="date" defaultValue={todayNewYork()} /></div>
           <div className={field}><Label htmlFor="expiry">Expiry</Label><Input id="expiry" name="expiry" type="date" /></div>
-          <div className={field}><Label htmlFor="planned_exit">Planned exit</Label><Input id="planned_exit" name="planned_exit" type="date" /></div>
+          <div className={field}><Label htmlFor="planned_exit">Planned exit (by expiry)</Label><Input id="planned_exit" name="planned_exit" type="date" /></div>
           <div className={field}><Label htmlFor="entry_spot">Stock price at entry</Label><Input id="entry_spot" name="entry_spot" inputMode="decimal" /></div>
           <div className={field}><Label htmlFor="contracts">Contracts</Label><Input id="contracts" name="contracts" inputMode="numeric" defaultValue="1" /></div>
           {spec.legs.map(([type, qty], i) => (

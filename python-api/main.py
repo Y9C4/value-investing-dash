@@ -28,7 +28,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 import config
 import drift
@@ -182,6 +182,17 @@ class JournalLeg(BaseModel):
     entry_iv: float | None = Field(default=None, gt=0)
 
 
+# structure -> (side, [(type, qty)] of its legs, where the long leg's strike sits against the short's); mirrors lib/drift-journal.ts.
+JOURNAL_STRUCTURES = {
+    "call": ("bull", [("C", 1)], None),
+    "bull call spread": ("bull", [("C", 1), ("C", -1)], "lower"),
+    "bull put spread": ("bull", [("P", -1), ("P", 1)], "lower"),
+    "put": ("bear", [("P", 1)], None),
+    "bear put spread": ("bear", [("P", 1), ("P", -1)], "higher"),
+    "bear call spread": ("bear", [("C", -1), ("C", 1)], "higher"),
+}
+
+
 class JournalTrade(BaseModel):
     ticker: str = Field(pattern=r"^[A-Z0-9.\-]{1,10}$")
     report_date: date
@@ -192,18 +203,32 @@ class JournalTrade(BaseModel):
     contracts: int = Field(default=1, ge=1)
     opened_on: date
     entry_spot: float = Field(gt=0)
-    planned_exit: date | None = None
+    planned_exit: date
     notes: str | None = Field(default=None, max_length=1000)
     anomaly: Literal["earnings-drift"] = "earnings-drift"
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        side, shape, long_strike = JOURNAL_STRUCTURES[self.structure]
+        if self.side != side:
+            raise ValueError(f"a {self.structure} is a {side} trade")
+        if sorted((l.type, l.qty) for l in self.legs) != sorted(shape):
+            raise ValueError(f"legs do not make a {self.structure}")
+        if long_strike:
+            long = next(l for l in self.legs if l.qty > 0)
+            short = next(l for l in self.legs if l.qty < 0)
+            if not (long.strike < short.strike if long_strike == "lower" else long.strike > short.strike):
+                raise ValueError(f"a {self.structure} buys the {long_strike} strike")
+        if not self.opened_on <= self.planned_exit <= self.expiry:
+            raise ValueError("planned_exit must fall between opened_on and expiry")
+        return self
 
 
 @app.post("/drift/journal", dependencies=[Depends(require_backfill_token)])
 def post_drift_journal(trade: JournalTrade):
     """Log a trade you actually made, with its fill prices, so it is marked to market with the paper ones."""
     with dw.connect() as conn:
-        if not drift.journal_add(conn, trade.model_dump()):
-            raise HTTPException(status_code=409, detail="That trade is already logged.")
-    return {"ok": True}
+        return {"ok": True, "id": drift.journal_add(conn, trade.model_dump())}
 
 
 @app.get("/drift/journal", dependencies=[Depends(require_backfill_token)])

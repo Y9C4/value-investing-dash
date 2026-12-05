@@ -7,7 +7,7 @@ import { PrintTheme } from "@/components/print-theme"
 import { SetupAnalyst } from "@/components/setup-analyst"
 import { SetupContextChart } from "@/components/setup-context-chart"
 import { readStoredCloses } from "@/lib/closes"
-import { loadDriftSetups, loadDriftStudy } from "@/lib/drift"
+import { loadDriftSetups, loadDriftStudy, loadLatestRun } from "@/lib/drift"
 import { pooledPath } from "@/lib/drift-paths"
 import { toEngine } from "@/lib/drift-setups"
 import { ANOMALIES } from "@/lib/anomalies"
@@ -18,6 +18,8 @@ const drift = ANOMALIES.find((a) => a.id === "earnings-drift")!
 
 const TIMING_LABEL = { bmo: "before the open", amc: "after the close", during: "during the session" } as const
 
+const QUOTE_DATE = new Intl.DateTimeFormat("en-GB", { timeZone: "America/New_York", day: "numeric", month: "short" })
+
 const symbolOf = (ticker: string) => decodeURIComponent(ticker).toUpperCase()
 
 export async function generateMetadata({ params }: PageProps<"/anomalies/earnings-drift/[ticker]">) {
@@ -27,8 +29,9 @@ export async function generateMetadata({ params }: PageProps<"/anomalies/earning
 
 export default async function DriftSetupPage({ params }: PageProps<"/anomalies/earnings-drift/[ticker]">) {
   const symbol = symbolOf((await params).ticker)
-  const [setups, study] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy()])
+  const [setups, study, latest] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy(), loadLatestRun()])
   const setup = setups[0]
+  const stale = setup && setup.fetched_at !== latest
   const candles = setup ? await readStoredCloses(symbol) : null
   const input = setup && study ? toEngine(setup, study.curve) : null
 
@@ -39,6 +42,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
       {setup.spot !== null && ` · $${setup.spot.toFixed(2)}`}
       {setup.drift_to_date !== null && ` · drift so far ${formatSignedPct(setup.drift_to_date, 1)}`}
       {setup.timing && setup.timing !== "unknown" && ` · reported ${TIMING_LABEL[setup.timing]}`}
+      {stale && <span className="text-overvalued"> · quotes from {QUOTE_DATE.format(new Date(setup.fetched_at))}, not in the latest refresh</span>}
     </p>
   )
 

@@ -1,10 +1,13 @@
 import { loadDriftSetups, loadDriftStudy } from "@/lib/drift"
-import { toEngine } from "@/lib/drift-setups"
+import { latestRun, toEngine } from "@/lib/drift-setups"
 import { search } from "@/lib/option-lab"
 
 /** What the live setups page recommends, for the paper journal; the same engine and defaults as the list page. */
 export async function GET() {
-  const [setups, study] = await Promise.all([loadDriftSetups(), loadDriftStudy()])
+  const [all, study] = await Promise.all([loadDriftSetups(undefined, true), loadDriftStudy(true)])
+  const fetched_at = latestRun(all)
+  // A ticker the latest run could not fetch keeps its old row; its prices are not today's.
+  const setups = all.filter((s) => s.fetched_at === fetched_at)
   const recommendations = study
     ? setups.flatMap((setup) => {
         const input = toEngine(setup, study.curve)
@@ -27,6 +30,7 @@ export async function GET() {
             })),
             entry_spot: setup.spot,
             planned_exit: best.best.exitDate,
+            next_report: setup.next_report,
             expected_return: best.best.expectedReturn,
             expected: { parts, greekParts, probProfit, p10, p50, p90 },
             entry_greeks: best.best.greeks,
@@ -34,6 +38,5 @@ export async function GET() {
         ]
       })
     : []
-  const fetched_at = setups.reduce<string | null>((max, s) => (!max || s.fetched_at > max ? s.fetched_at : max), null)
   return Response.json({ fetched_at, recommendations })
 }

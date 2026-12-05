@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,11 +27,11 @@ from scipy.stats import norm, spearmanr
 import dw
 
 SETUP_WORKERS = 4
-MAX_EXPIRY_FAILURES = 3
 STRIKE_BAND = 0.25
 NEW_YORK = "America/New_York"
 MARKET_OPEN, MARKET_CLOSE = time_of_day(9, 30), time_of_day(16, 0)
 DEFAULT_RATE = 0.04
+log = logging.getLogger(__name__)
 # shortcut: US federal holidays miss Good Friday and count Columbus/Veterans Day closed; use an exchange calendar if dates must be exact.
 _HOLIDAYS = USFederalHolidayCalendar().holidays("2024-01-01", "2035-12-31").values.astype("datetime64[D]")
 
@@ -42,6 +43,13 @@ def refresh(conn: psycopg.Connection) -> dict:
         summary = cur.fetchone()[0]
     conn.commit()
     return summary
+
+
+def refresh_calibration(conn: psycopg.Connection) -> None:
+    """Rebuild drift.calibration alone; drift.refresh() runs before the snapshot writes today's IV history."""
+    with conn.cursor() as cur:
+        cur.execute("refresh materialized view concurrently drift.calibration")
+    conn.commit()
 
 
 def check(conn: psycopg.Connection) -> list[str]:
@@ -143,8 +151,8 @@ def _timing(tk, report_date: date) -> tuple[datetime | None, str]:
     return None, "unknown"
 
 
-def build_setup(cand: dict, last_session: date, rate: float, client) -> tuple[dict, int]:
-    """A drift.setups row for one candidate and how many Yahoo fetches failed."""
+def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
+    """A drift.setups row for one candidate; any Yahoo option fetch failure raises, so a ticker is whole or absent."""
     tk = client(cand["ticker"])
     next_report, estimated = _next_report(tk, last_session, cand["report_date"])
     entry = add_sessions(last_session, 1)
@@ -155,31 +163,22 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> tuple[di
         "side": "bull" if bull else "bear", "entry_date": entry, "next_report": next_report,
         "next_report_estimated": estimated, "rate": rate, "spot": None, "spot_at": None, "chain": None, "note": None,
     }
-    try:
-        expiries = [e for e in tk.options
-                    if entry + timedelta(days=7) <= date.fromisoformat(e) <= next_report + timedelta(days=60)]
-    except Exception as exc:  # noqa: BLE001 - Yahoo failures are recorded per ticker, not fatal
-        return row | {"note": f"quote error: {type(exc).__name__}"}, 1
+    expiries = [e for e in tk.options
+                if entry + timedelta(days=7) <= date.fromisoformat(e) <= next_report + timedelta(days=60)]
     if not expiries:
-        return row | {"note": "no listed expiry in range"}, 0
+        return row | {"note": "no listed expiry in range"}
 
     quotes: list[list] = []
-    failed = 0
     for expiry in expiries:
-        try:
-            chain = tk.option_chain(expiry)
-            if row["spot"] is None:
-                row["spot"] = float(chain.underlying["regularMarketPrice"])
-                row["spot_at"] = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
-            quotes += _quotes(chain.calls, expiry, "C", row["spot"]) + _quotes(chain.puts, expiry, "P", row["spot"])
-        except Exception:  # noqa: BLE001 - one bad expiry should not lose the others
-            failed += 1
-    if failed > MAX_EXPIRY_FAILURES or (failed and not quotes):
-        row["note"] = f"{failed} of {len(expiries)} expiries failed"
-    elif not quotes:
+        chain = tk.option_chain(expiry)
+        if row["spot"] is None:
+            row["spot"] = float(chain.underlying["regularMarketPrice"])
+            row["spot_at"] = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
+        quotes += _quotes(chain.calls, expiry, "C", row["spot"]) + _quotes(chain.puts, expiry, "P", row["spot"])
+    if not quotes:
         row["note"] = "no quoted strikes"
     row["chain"] = quotes or None
-    return row, failed
+    return row
 
 
 SETUP_COLUMNS = (
@@ -211,8 +210,16 @@ def atm_iv_rows(row: dict) -> list[tuple]:
     return out
 
 
+def _try_build(cand: dict, last_session: date, rate: float, client) -> dict | None:
+    try:
+        return build_setup(cand, last_session, rate, client)
+    except Exception as exc:  # noqa: BLE001 - a failed ticker keeps its previous row
+        log.warning("setup for %s failed: %s", cand["ticker"], type(exc).__name__)
+        return None
+
+
 def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
-    """Replace drift.setups with today's setups and their quotes in one transaction, so a failed run keeps yesterday's."""
+    """Bring drift.setups to today's candidates in one transaction; a ticker Yahoo failed on keeps its old row and fetched_at."""
     started = time.monotonic()
     cands = [
         {"ticker": t, "report_date": r, "decile": int(q), "surprise": _num(s), "days_elapsed": int(d),
@@ -226,34 +233,44 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
     rate = _short_rate(conn)
 
     with ThreadPoolExecutor(max_workers=SETUP_WORKERS) as pool:
-        built = list(pool.map(lambda c: build_setup(c, last_session, rate, ticker_client), cands))
+        attempts = list(pool.map(lambda c: _try_build(c, last_session, rate, ticker_client), cands))
+    built = [r for r in attempts if r is not None]
+    failed = len(attempts) - len(built)
 
+    updates = ", ".join(f"{c} = excluded.{c}" for c in SETUP_COLUMNS if c not in ("ticker", "report_date"))
     try:
         with conn.cursor() as cur:
-            cur.execute("delete from drift.setups")
+            cur.execute(
+                "delete from drift.setups where (ticker, report_date) not in"
+                " (select t, r from unnest(%s::text[], %s::date[]) as c(t, r))",
+                ([c["ticker"] for c in cands], [c["report_date"] for c in cands]),
+            )
             cur.executemany(
-                f"insert into drift.setups ({', '.join(SETUP_COLUMNS)})"
-                f" values ({', '.join('%s::jsonb' if c == 'chain' else '%s' for c in SETUP_COLUMNS)})",
+                f"insert into drift.setups ({', '.join(SETUP_COLUMNS)}) values"
+                f" ({', '.join('%s::jsonb' if c == 'chain' else '%s' for c in SETUP_COLUMNS)})"
+                f" on conflict (ticker, report_date) do update set {updates}, fetched_at = now()",
                 [tuple(json.dumps(r[c]) if c == "chain" and r[c] is not None else r[c] for c in SETUP_COLUMNS)
-                 for r, _ in built],
+                 for r in built],
             )
             cur.executemany(
                 "insert into drift.iv_history (ticker, date, expiry, days_to_expiry, atm_iv, spot)"
                 " values (%s, %s, %s, %s, %s, %s)"
                 " on conflict (ticker, date, expiry) do update set"
                 " days_to_expiry = excluded.days_to_expiry, atm_iv = excluded.atm_iv, spot = excluded.spot",
-                [t for r, _ in built for t in atm_iv_rows(r)],
+                [t for r in built for t in atm_iv_rows(r)],
             )
         conn.commit()
     except Exception:
         conn.rollback()
         raise
+    if failed and not built:
+        raise RuntimeError(f"all {failed} setups failed to fetch")
     return {
         "candidates": len(cands),
         "written": len(built),
-        "with_chain": sum(bool(r["chain"]) for r, _ in built),
-        "quotes": sum(len(r["chain"] or []) for r, _ in built),
-        "errors": sum(bool(f) for _, f in built),
+        "with_chain": sum(bool(r["chain"]) for r in built),
+        "quotes": sum(len(r["chain"] or []) for r in built),
+        "errors": failed,
         "duration_seconds": round(time.monotonic() - started, 1),
     }
 
@@ -270,21 +287,57 @@ def _quote_leg(frame: pd.DataFrame, leg: dict, spot: float, rate: float, tau: fl
     return {"bid": bid, "ask": ask, "mid": mid, "iv": implied_vol(leg["type"], spot, leg["strike"], rate, tau, mid)}
 
 
+def _note_once(conn: psycopg.Connection, jid: int, notes: str | None, today: date, problem: str) -> None:
+    """Append `problem` to the row's notes unless an earlier day already did."""
+    if problem in (notes or ""):
+        return
+    with conn.cursor() as cur:
+        cur.execute("update drift.journal set notes = %s where id = %s",
+                    ("; ".join(x for x in (notes, f"{today}: {problem}") if x), jid))
+    conn.commit()
+
+
+def _settle(cur, jid: int, closed_on: date, spot: float, legs: list[dict], exit_legs: list[dict], reason: str) -> None:
+    pnl = 100 * sum(l["qty"] * (q["exit_price"] - l["entry_price"]) for l, q in zip(legs, exit_legs))
+    cur.execute(
+        "update drift.journal set status = 'closed', closed_on = %s, exit_spot = %s, exit_legs = %s::jsonb,"
+        " realized_pnl = %s, close_reason = %s where id = %s",
+        (closed_on, spot, json.dumps(exit_legs), pnl, reason, jid),
+    )
+
+
 def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date | None = None) -> dict:
     """Record today's quote of every open journal row and close the ones that reached their exit."""
     today = today or datetime.now(ZoneInfo(NEW_YORK)).date()
     rate = _short_rate(conn)
     rows = dw.query(
         conn,
-        "select j.id, j.ticker, j.expiry, j.legs, j.planned_exit, j.notes, s.next_report"
-        " from drift.journal j left join drift.setups s on s.ticker = j.ticker and s.report_date = j.report_date"
-        " where j.status = 'open' order by j.ticker, j.id",
+        "select j.id, j.ticker, j.expiry, j.legs, j.planned_exit, j.notes, j.next_report"
+        " from drift.journal j where j.status = 'open' order by j.ticker, j.id",
     )
     tickers: dict = {}
     chains: dict = {}
     counts = {"open": len(rows), "marked": 0, "closed": 0, "missing": 0, "errors": 0}
     for jid, ticker, expiry, legs, planned_exit, notes, next_report in rows:
         try:
+            if today > expiry:
+                # The chain is gone after expiry, so the position settles at intrinsic value on the expiry-day close.
+                found = dw.query(conn, "select close from raw.daily_prices where ticker = %s and date = %s", (ticker, expiry))
+                if not found:
+                    counts["missing"] += 1
+                    _note_once(conn, jid, notes, today, f"waiting for the {expiry} close of {ticker}")
+                    continue
+                close = float(found[0][0])
+                exits = []
+                for l in legs:
+                    x = max(close - l["strike"], 0) if l["type"] == "C" else max(l["strike"] - close, 0)
+                    exits.append({"bid": x, "ask": x, "mid": x, "iv": None, "exit_price": x})
+                with conn.cursor() as cur:
+                    _settle(cur, jid, expiry, close, legs, exits, "expiry")
+                conn.commit()
+                counts["closed"] += 1
+                continue
+
             if (ticker, expiry) not in chains:
                 try:
                     tk = tickers.setdefault(ticker, ticker_client(ticker))
@@ -299,12 +352,7 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
                 quotes = [_quote_leg(chain.calls if l["type"] == "C" else chain.puts, l, spot, rate, tau) for l in legs]
             if quotes is None or None in quotes:
                 counts["missing"] += 1
-                problem = f"{today}: no quote for {ticker} {expiry}"
-                if problem not in (notes or ""):
-                    with conn.cursor() as cur:
-                        cur.execute("update drift.journal set notes = %s where id = %s",
-                                    ("; ".join(x for x in (notes, problem) if x), jid))
-                    conn.commit()
+                _note_once(conn, jid, notes, today, f"no quote for {ticker} {expiry}")
                 continue
 
             with conn.cursor() as cur:
@@ -313,17 +361,13 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
                     " on conflict (journal_id, date) do update set spot = excluded.spot, legs = excluded.legs, value = excluded.value",
                     (jid, today, spot, json.dumps(quotes), sum(l["qty"] * q["mid"] for l, q in zip(legs, quotes))),
                 )
-                reason = ("planned_exit" if planned_exit and today >= planned_exit
+                reason = ("expiry" if today >= expiry
+                          else "planned_exit" if today >= planned_exit
                           else "next_report" if next_report and today >= add_sessions(next_report, -1) else None)
                 if reason:
                     # Closing sells what was bought at the bid and buys back what was sold at the ask.
-                    exits = [q["bid"] if l["qty"] > 0 else q["ask"] for l, q in zip(legs, quotes)]
-                    pnl = 100 * sum(l["qty"] * (x - l["entry_price"]) for l, x in zip(legs, exits))
-                    cur.execute(
-                        "update drift.journal set status = 'closed', closed_on = %s, exit_spot = %s, exit_legs = %s::jsonb,"
-                        " realized_pnl = %s, close_reason = %s where id = %s",
-                        (today, spot, json.dumps([q | {"exit_price": x} for q, x in zip(quotes, exits)]), pnl, reason, jid),
-                    )
+                    exits = [q | {"exit_price": q["bid"] if l["qty"] > 0 else q["ask"]} for l, q in zip(legs, quotes)]
+                    _settle(cur, jid, today, spot, legs, exits, reason)
                     counts["closed"] += 1
             conn.commit()
             counts["marked"] += 1
@@ -333,18 +377,23 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
     return counts
 
 
-def _insert_journal(cur, source: str, t: dict) -> int:
+def _insert_journal(cur, source: str, t: dict) -> int | None:
+    """The new row's id, or None when a paper row for the same ticker, report, structure, expiry and day exists."""
     cur.execute(
         "insert into drift.journal (source, ticker, report_date, side, structure, expiry, legs, contracts, opened_on,"
-        " entry_spot, planned_exit, expected_return, expected, entry_greeks, notes, anomaly)"
-        " values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)"
-        " on conflict do nothing",
+        " entry_spot, planned_exit, expected_return, expected, entry_greeks, notes, anomaly, next_report)"
+        " values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s)"
+        + (" on conflict (ticker, report_date, structure, expiry, opened_on) where source = 'paper' do nothing"
+           if source == "paper" else "")
+        + " returning id",
         (source, t["ticker"], t["report_date"], t["side"], t["structure"], t["expiry"], json.dumps(t["legs"]),
-         t.get("contracts", 1), t["opened_on"], t["entry_spot"], t.get("planned_exit"), t.get("expected_return"),
+         t.get("contracts", 1), t["opened_on"], t["entry_spot"], t["planned_exit"], t.get("expected_return"),
          json.dumps(t["expected"]) if t.get("expected") else None,
-         json.dumps(t["entry_greeks"]) if t.get("entry_greeks") else None, t.get("notes"), t.get("anomaly", "earnings-drift")),
+         json.dumps(t["entry_greeks"]) if t.get("entry_greeks") else None, t.get("notes"),
+         t.get("anomaly", "earnings-drift"), t.get("next_report")),
     )
-    return cur.rowcount
+    row = cur.fetchone()
+    return row[0] if row else None
 
 
 def journal_open(conn: psycopg.Connection, url: str) -> dict:
@@ -358,7 +407,7 @@ def journal_open(conn: psycopg.Connection, url: str) -> dict:
     fetched = datetime.fromisoformat(body["fetched_at"])
     latest = dw.query(conn, "select max(fetched_at) from drift.setups")[0][0]
     if latest and fetched < latest:
-        # The site caches the snapshot for up to an hour; yesterday's prices would be logged as today's.
+        # Guards against a snapshot older than the database's, whose prices would be logged as today's.
         return {"received": received, "inserted": 0, "stale": True}
     opened_on = fetched.astimezone(ZoneInfo(NEW_YORK)).date()
     inserted = 0
@@ -369,17 +418,21 @@ def journal_open(conn: psycopg.Connection, url: str) -> dict:
                 "report_date": date.fromisoformat(r["report_date"]),
                 "expiry": date.fromisoformat(r["expiry"]),
                 "planned_exit": date.fromisoformat(r["planned_exit"]),
-            })
+                "next_report": date.fromisoformat(r["next_report"]),
+            }) is not None
     conn.commit()
     return {"received": received, "inserted": inserted}
 
 
-def journal_add(conn: psycopg.Connection, trade: dict) -> bool:
-    """Insert a hand-entered trade; False when the same one is already logged."""
+def journal_add(conn: psycopg.Connection, trade: dict) -> int:
+    """Insert a hand-entered trade and return its id; every real fill is its own trade."""
     with conn.cursor() as cur:
-        added = bool(_insert_journal(cur, "manual", trade))
+        cur.execute("select next_report from drift.setups where ticker = %s and report_date = %s",
+                    (trade["ticker"], trade["report_date"]))
+        found = cur.fetchone()
+        jid = _insert_journal(cur, "manual", trade | {"next_report": found[0] if found else None})
     conn.commit()
-    return added
+    return jid
 
 
 JOURNAL_COLUMNS = (

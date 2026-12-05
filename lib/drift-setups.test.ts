@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { bsPrice } from "./option-lab.ts"
-import { legsLabel, toEngine } from "./drift-setups.ts"
+import { latestRun, legsLabel, toEngine } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
@@ -73,4 +73,9 @@ test("a chain with calls and puts passes both through", () => {
   const { quotes } = toEngine(mixed, curve)!
   assert.deepEqual(quotes.map((q) => q.type), ["C", "C", "P"])
   assert.ok(Math.abs(quotes[2].iv - 0.3) < 1e-6)
+})
+
+test("the latest run is the newest fetched_at, null without setups", () => {
+  assert.equal(latestRun([{ fetched_at: "2026-12-04T22:00:00+00:00" }, { fetched_at: "2026-12-05T22:00:00+00:00" }]), "2026-12-05T22:00:00+00:00")
+  assert.equal(latestRun([]), null)
 })

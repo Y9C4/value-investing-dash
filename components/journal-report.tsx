@@ -11,6 +11,7 @@ import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 import {
   capitalAtRisk, daysBetween, decompose, entryCost, expectedEffects, payoffPoints, pnlToDate, positionGreeks, snapshotOf,
 } from "@/lib/journal-greeks"
+import { todayNewYork } from "@/lib/new-york-date"
 import { addSessions } from "@/lib/option-lab"
 import { SIZING_DEFAULTS } from "@/lib/trade-plan"
 import { cn } from "@/lib/utils"
@@ -57,7 +58,7 @@ export function JournalReport({ row, marks, drift }: { row: DriftJournalRow; mar
   const risk = capitalAtRisk(row.legs) * k
   const horizon = row.planned_exit ? daysBetween(row.opened_on, row.planned_exit) : null
   const sameReport = drift?.report_date === row.report_date ? drift : null
-  const firstMark = addSessions(new Date().toISOString().slice(0, 10), 1)
+  const firstMark = addSessions(todayNewYork(), 1)
 
   const bars: BarRow[] | null =
     eff &&

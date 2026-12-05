@@ -127,7 +127,9 @@ export const entryCost = (legs: JournalLeg[]) => legs.reduce((s, l) => s + l.qty
 /** Most that can be lost per share: the debit, or width minus credit. */
 export function capitalAtRisk(legs: JournalLeg[]): number {
   const cost = entryCost(legs)
-  return cost < 0 ? Math.abs(legs[0].strike - legs[1].strike) + cost : cost
+  const long = legs.find((l) => l.qty > 0)
+  const short = legs.find((l) => l.qty < 0)
+  return cost < 0 && long && short ? Math.abs(long.strike - short.strike) + cost : cost
 }
 
 export type Pnl = { dollars: number; returnPct: number | null }

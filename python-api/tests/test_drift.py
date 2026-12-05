@@ -82,6 +82,7 @@ def _stub_pipeline(monkeypatch, drift_refresh):
     monkeypatch.setattr(pipeline.dw, "refresh", lambda c: {"stocks": 7})
     monkeypatch.setattr(pipeline.drift, "refresh", drift_refresh)
     monkeypatch.setattr(pipeline.drift, "snapshot_setups", lambda c: {"written": 0})
+    monkeypatch.setattr(pipeline.drift, "refresh_calibration", lambda c: None)
     monkeypatch.setattr(pipeline.drift, "journal_mark", lambda c: {"marked": 0})
     monkeypatch.setattr(pipeline.drift, "journal_open", lambda c, url: {"inserted": 0})
     monkeypatch.delenv("DRIFT_SITE_URL", raising=False)
@@ -93,6 +94,15 @@ def test_pipeline_refresh_includes_drift(monkeypatch):
     out = pipeline._refresh_warehouse()
     assert out["drift"] == {"events": 5}
     assert out["errors"] == []
+
+
+def test_the_calibration_refreshes_after_the_snapshot_writes_iv_history(monkeypatch):
+    order = []
+    _stub_pipeline(monkeypatch, lambda c: order.append("refresh") or {})
+    monkeypatch.setattr(pipeline.drift, "snapshot_setups", lambda c: order.append("snapshot") or {})
+    monkeypatch.setattr(pipeline.drift, "refresh_calibration", lambda c: order.append("calibration"))
+    pipeline._refresh_warehouse()
+    assert order == ["refresh", "snapshot", "calibration"]
 
 
 def test_a_drift_failure_keeps_the_warehouse_refresh_and_marks_it_partial(monkeypatch):
@@ -155,32 +165,40 @@ class FakeTicker:
 
 
 class WriteConn(FakeConn):
-    def __init__(self, answers):
+    """A drift.setups table in a dict: `delete` drops keys outside the candidates, the upsert stamps `NEW` on what it writes."""
+
+    def __init__(self, answers, table=None):
         super().__init__(answers)
+        self.table = dict(table or {})
         self.inserted = []
         self.iv_rows = []
         self.rollbacks = 0
 
     def execute(self, query, params=None):
         self.queries.append(query)
+        if "delete from drift.setups" in query:
+            keep = set(zip(*params))
+            self.table = {k: v for k, v in self.table.items() if k in keep}
         self.rows = next((v for k, v in self.answers.items() if k in query), [])
 
     def executemany(self, query, rows):
         if "drift.iv_history" in query:
             self.iv_rows = list(rows)
         else:
+            assert "fetched_at = now()" in query
             self.query, self.inserted = query, list(rows)
+            self.table |= {(r[0], r[1]): {"fetched_at": "NEW", "row": r} for r in rows}
 
     def rollback(self):
         self.rollbacks += 1
 
 
-def _snapshot(latest, client=FakeTicker):
+def _snapshot(latest, client=FakeTicker, table=None):
     conn = WriteConn({
         "from public.drift_latest": latest,
         "from raw.daily_prices": [(date(2026, 12, 4),)],
         "from warehouse.market": [(0.04,)],
-    })
+    }, table)
     tickers = {}
 
     def ticker_client(name):
@@ -209,7 +227,7 @@ def test_a_setup_keeps_calls_and_puts_near_the_money_with_a_bid_as_tuples():
     assert row["spot_at"] == datetime.fromtimestamp(1796000000, tz=timezone.utc)
     assert out["candidates"] == out["written"] == out["with_chain"] == 1
     assert (out["quotes"], out["errors"]) == (8, 0)
-    assert conn.commits == 1 and "delete from drift.setups" in conn.queries
+    assert conn.commits == 1 and any("delete from drift.setups" in q for q in conn.queries)
     assert any("decile in (1, 2, 9, 10)" in q and "days_elapsed < 60" in q for q in conn.queries)
 
 
@@ -220,32 +238,56 @@ def test_a_bear_setup_also_keeps_both_types_and_drops_strikes_outside_the_band()
     assert [(q[1], q[2]) for q in chain if q[0] == "2026-12-24"] == [("C", 100.0), ("C", 120.0), ("P", 80.0), ("P", 100.0)]
 
 
-def test_a_failing_ticker_does_not_abort_the_run():
-    out, conn, _, rows = _snapshot([
+OLD = {"fetched_at": "OLD", "row": None}
+
+
+def test_a_failing_ticker_keeps_its_old_row_and_the_others_are_replaced():
+    cands = [
         ("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05),
         ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05),
         ("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04),
         ("NOLIST", date(2026, 11, 1), 9, 0.02, 20, 0.04),
-    ])
-    assert (out["candidates"], out["written"], out["with_chain"], out["errors"]) == (4, 4, 1, 2)
-    assert conn.commits == 1
-    assert rows["BAD"]["chain"] is None and rows["BAD"]["note"] == "2 of 2 expiries failed" and rows["BAD"]["spot"] is None
-    assert rows["DOWN"]["note"] == "quote error: ConnectionError"
-    assert rows["NOLIST"]["note"] == "no listed expiry in range"
-    assert rows["GOOD"]["chain"] is not None
+    ]
+    table = {(c[0], c[1]): OLD for c in cands} | {("GONE", date(2026, 10, 1)): OLD}
+    out, conn, _, rows = _snapshot(cands, table=table)
+    assert (out["candidates"], out["written"], out["with_chain"], out["errors"]) == (4, 2, 1, 2)
+    assert conn.commits == 1 and set(rows) == {"GOOD", "NOLIST"}
+    assert conn.table[("BAD", date(2026, 11, 2))] is OLD and conn.table[("DOWN", date(2026, 11, 2))] is OLD
+    assert conn.table[("GOOD", date(2026, 11, 1))]["fetched_at"] == "NEW"
+    assert ("GONE", date(2026, 10, 1)) not in conn.table
+    assert rows["NOLIST"]["note"] == "no listed expiry in range" and rows["NOLIST"]["chain"] is None
+    assert {r[0] for r in conn.iv_rows} == {"GOOD"}
 
 
-def test_more_than_three_failed_expiries_are_noted_but_the_rest_are_kept():
+def test_one_failing_expiry_fails_the_whole_ticker():
     class Flaky(FakeTicker):
-        expiries = ("2026-12-24", "2027-01-15", "2027-02-19", "2027-03-19", "2027-04-09")
+        expiries = ("2026-12-24", "2027-01-15")
 
         def option_chain(self, expiry):
-            if expiry != "2026-12-24":
+            if self.ticker == "HALF" and expiry != "2026-12-24":
                 raise ConnectionError("yahoo down")
             return super().option_chain(expiry)
 
-    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Flaky)
-    assert rows["GOOD"]["note"] == "4 of 5 expiries failed" and len(json.loads(rows["GOOD"]["chain"])) == 4
+    cands = [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04), ("HALF", date(2026, 11, 1), 9, 0.02, 20, 0.04)]
+    out, conn, _, rows = _snapshot(cands, client=Flaky, table={("HALF", date(2026, 11, 1)): OLD})
+    assert set(rows) == {"GOOD"} and out["errors"] == 1
+    assert conn.table[("HALF", date(2026, 11, 1))] is OLD
+
+
+def test_when_every_ticker_fails_non_candidates_go_and_candidates_keep_their_rows_then_it_raises():
+    cands = [("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05), ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05)]
+    table = {(c[0], c[1]): OLD for c in cands} | {("GONE", date(2026, 10, 1)): OLD}
+    conn = WriteConn({"from public.drift_latest": cands, "from raw.daily_prices": [(date(2026, 12, 4),)],
+                      "from warehouse.market": [(0.04,)]}, table)
+    with pytest.raises(RuntimeError, match="all 2 setups failed"):
+        drift.snapshot_setups(conn, ticker_client=FakeTicker)
+    assert set(conn.table) == {(c[0], c[1]) for c in cands} and conn.commits == 1 and conn.iv_rows == []
+
+
+def test_the_calibration_is_refreshed_on_its_own_and_committed():
+    conn = FakeConn({"refresh materialized view concurrently drift.calibration": []})
+    drift.refresh_calibration(conn)
+    assert conn.commits == 1
 
 
 @pytest.mark.parametrize("ticker, timing", [
