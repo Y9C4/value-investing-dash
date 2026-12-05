@@ -15,8 +15,8 @@ import {
 import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { daysLabel, legsLabel, toEngine } from "@/lib/drift-setups"
-import { DEFAULTS, search, type Candidate } from "@/lib/option-lab"
+import { chooseTrades, daysLabel, legsLabel, type Choice } from "@/lib/drift-setups"
+import { DEFAULTS } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
@@ -47,7 +47,12 @@ const median = (xs: number[]) => {
 
 type Search = { side?: string | string[]; kind?: string | string[] }
 
-const expiryDate = fmt({ day: "numeric", month: "short", year: "numeric" })
+const expiryDate = fmt({ day: "numeric", month: "short", year: "2-digit" })
+
+const FLAG_INFO: Record<string, string> = {
+  "assignment risk": "A sold leg is already in the money, so it can be exercised against you early.",
+  "wide market": "A leg's bid-ask gap is over 10% of its mid price, so real fills may be worse than the model's.",
+}
 const sign = (x: number) => (x > 0 ? "text-undervalued" : x < 0 ? "text-overvalued" : "")
 
 function Segmented({ label, options }: { label: string; options: { text: string; href: string; active: boolean }[] }) {
@@ -67,12 +72,12 @@ function Segmented({ label, options }: { label: string; options: { text: string;
   )
 }
 
-function Th({ label, info, className }: { label: string; info: React.ReactNode; className?: string }) {
+function Th({ label, title, info, className }: { label: string; title?: string; info: React.ReactNode; className?: string }) {
   return (
     <TableHead className={className}>
       <span className={cn("inline-flex items-center gap-1", className?.includes("text-right") && "justify-end")}>
         {label}
-        <Info title={label} side="bottom">{info}</Info>
+        <Info title={title ?? label} side="bottom">{info}</Info>
       </span>
     </TableHead>
   )
@@ -81,17 +86,14 @@ function Th({ label, info, className }: { label: string; info: React.ReactNode; 
 export default async function DriftTradesPage({ searchParams }: { searchParams: Promise<Search> }) {
   const query = await searchParams
   const bear = query.side === "bear"
-  const kind = query.kind === "spread" || query.kind === "option" ? query.kind : "any"
+  const kind = query.kind === "option" || query.kind === "debit" || query.kind === "credit" ? query.kind : "any"
   const href = (side: boolean, k: string) => `?side=${side ? "bear" : "bull"}&kind=${k}`
 
   const [all, study, recent] = await Promise.all([loadDriftSetups(), loadDriftStudy(), loadDriftRecent()])
   const rows = all
     .filter((s) => (s.side === "bear") === bear)
     .map((setup) => {
-      const input = study ? toEngine(setup, study.curve) : null
-      const best: Candidate | undefined = input
-        ? search(input.setup, input.quotes, { hedgeMarket: bear }).find((c) => kind === "any" || (c.legs.length > 1) === (kind === "spread"))
-        : undefined
+      const best: Choice | undefined = (study && chooseTrades(setup, study.curve)?.[kind]) || undefined
       return { setup, best }
     })
     .sort((a, b) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity))
@@ -150,7 +152,8 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
           options={[
             { text: "Any", href: href(bear, "any"), active: kind === "any" },
             { text: "Option", href: href(bear, "option"), active: kind === "option" },
-            { text: "Spread", href: href(bear, "spread"), active: kind === "spread" },
+            { text: "Debit spread", href: href(bear, "debit"), active: kind === "debit" },
+            { text: "Credit spread", href: href(bear, "credit"), active: kind === "credit" },
           ]}
         />
         {quotedAt && (
@@ -230,11 +233,11 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     <Th label="Buy by" info="The next session after the latest price data. The model prices the trade as bought then, at the ask." />
                     <Th label="Sell on" info="Where an extra day's expected drift stops paying for that day's time decay. The number is trading days held. It is never later than the session before the next report. No edge means no holding period is expected to profit." />
                     <Th label="Expiry" info="When the option or spread expires. The model keeps at least a week of life after the sell date, clear of the final-week decay." />
-                    <Th label="Trade" info="The best-scoring trade for this setup: the contracts to buy and, for a spread, sell. It is picked from nearby strikes at every listed expiry that has enough open interest and a bid-ask gap within 15% of the mid price." />
-                    <Th label="Cost" className="text-right" info="Net debit per share times 100, since one contract covers 100 shares, at the ask for what you buy and the bid for what you sell. The most you can lose." />
-                    <Th label="Expected return" className="text-right" info={`Average return on the cost if sold on the sell-on date, after paying the bid-ask gap on the way in and out. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of implied, a ${formatPct(DEFAULTS.erp, 0)} equity premium for owning the stock, implied volatility unchanged, and the same bid-ask gap at exit. A model, not a forecast.`} />
-                    <Th label="Chance of profit" className="text-right" info="The share of modelled outcomes in which the trade sells for more than it cost." />
-                    <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return: one outcome in ten is worse than the first number, one in ten better than the second." />
+                    <Th label="Trade" info="The recommended trade for this setup: the best expected return among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. A marker appears when no trade passes those filters and the best overall is shown instead." />
+                    <Th label="Cost" className="text-right" info="Net amount per share times 100, since one contract covers 100 shares, at the ask for what you buy and the bid for what you sell. A debit is the cost; a credit (shown with cr) is money received." />
+                    <Th label="Exp. return" title="Expected return" className="text-right" info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date, after paying the bid-ask gap on the way in and out. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of implied, a ${formatPct(DEFAULTS.erp, 0)} equity premium for owning the stock, implied volatility unchanged, and the same bid-ask gap at exit. A model, not a forecast.`} />
+                    <Th label="Chance" title="Chance of profit" className="text-right" info="The share of modelled outcomes in which the trade sells for more than it cost." />
+                    <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -277,7 +280,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                             <TableCell className="font-figure">
                               {r.expectedReturn > 0 ? (
                                 <>
-                                  {shortDate.format(dateOnly(r.exitDate))} <span className="text-muted-foreground">· {daysLabel(r.h)}</span>
+                                  {shortDate.format(dateOnly(r.exitDate))} <span className="text-muted-foreground">· {r.h}d</span>
                                 </>
                               ) : (
                                 <span className="inline-flex items-center gap-1">
@@ -289,8 +292,18 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                               )}
                             </TableCell>
                             <TableCell className="font-figure">{expiryDate.format(dateOnly(best.expiry))}</TableCell>
-                            <TableCell>{legsLabel(best.legs)}</TableCell>
-                            <TableCell className="text-right font-figure">${Math.round(r.entryCost * 100).toLocaleString("en-US")}</TableCell>
+                            <TableCell className="min-w-44 whitespace-normal">
+                              {legsLabel(best.legs)}
+                              {best.fallback && (
+                                <Info title="Best of a weak field" side="bottom" className="relative z-10 ml-1 inline-block align-text-bottom text-overvalued">
+                                  No trade for this setup has liquidity of at least 40 and no assignment risk, so this is the best expected return overall.
+                                  {r.flags.map((f) => ` ${f[0].toUpperCase()}${f.slice(1)}: ${FLAG_INFO[f]}`).join("")}
+                                </Info>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right font-figure">
+                              {r.entryCost < 0 ? `$${Math.round(-r.entryCost * 100).toLocaleString("en-US")} cr` : `$${Math.round(r.entryCost * 100).toLocaleString("en-US")}`}
+                            </TableCell>
                             <TableCell className={cn("text-right font-figure", sign(r.expectedReturn))}>{formatSignedPct(r.expectedReturn, 0)}</TableCell>
                             <TableCell className="text-right font-figure">{formatPct(r.probProfit, 0)}</TableCell>
                             <TableCell className="text-right font-figure">{formatSignedPct(r.p10, 0)} to {formatSignedPct(r.p90, 0)}</TableCell>

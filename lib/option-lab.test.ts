@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { addSessions, bsPrice, evaluate, holdCurve, search } from "./option-lab.ts"
+import { addSessions, bsPrice, evaluate, holdCurve, pickRecommended, search } from "./option-lab.ts"
 import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
 
 const SPOT = 100
@@ -16,7 +16,7 @@ const years = (expiry: string, from = ENTRY) => (Date.parse(expiry) - Date.parse
 
 function leg(type: OptType, strike: number, qty: 1 | -1, expiry: string, iv = 0.3, halfSpread = 0, spot = SPOT): Leg {
   const mid = bsPrice(type, spot, strike, RATE, iv, years(expiry))
-  return { type, strike, qty, bid: mid - halfSpread, ask: mid + halfSpread, iv }
+  return { type, strike, qty, bid: mid - halfSpread, ask: mid + halfSpread, iv, openInterest: 500 }
 }
 
 function rng(seed: number) {
@@ -36,8 +36,10 @@ test("martingale: E[exit mid] equals V0 grown at the rate with no risk premium, 
     const structures: Record<string, Leg[]> = {
       call: [leg("C", 100, 1, expiry)],
       put: [leg("P", 100, 1, expiry)],
-      "call spread": [leg("C", 100, 1, expiry), leg("C", 110, -1, expiry)],
-      "put spread": [leg("P", 100, 1, expiry), leg("P", 90, -1, expiry)],
+      "bull call spread": [leg("C", 100, 1, expiry), leg("C", 110, -1, expiry)],
+      "bear put spread": [leg("P", 100, 1, expiry), leg("P", 90, -1, expiry)],
+      "bull put spread": [leg("P", 100, -1, expiry), leg("P", 90, 1, expiry)],
+      "bear call spread": [leg("C", 100, -1, expiry), leg("C", 110, 1, expiry)],
     }
     for (const [name, legs] of Object.entries(structures)) {
       const r = evaluate(setup(), legs, expiry, h, { rvRatio: 1, erp: 0 })
@@ -62,10 +64,12 @@ test("decomposition sums to net for random inputs", () => {
     const curve = flat.map((_, d) => (rand() - 0.3) * 0.002 * d)
     const s = setup({ spot, curve })
     const h = 1 + Math.floor(rand() * 30)
-    const a = { rvRatio: 0.6 + rand() * 0.6, erp: rand() * 0.1, hedgeMarket: rand() < 0.5 }
+    const a = { rvRatio: 0.6 + rand() * 0.6, erp: rand() * 0.1, hedgeMarket: rand() < 0.5, ivShift: Math.round((rand() - 0.5) * 20) }
     const r = evaluate(s, legs, expiry, h, a)
     const total = r.parts.carry + r.parts.cash + r.parts.market + r.parts.drift + r.parts.costs
     assert.ok(Math.abs(total - r.net) < 1e-9)
+    const g = r.greekParts
+    assert.ok(Math.abs(g.delta + g.gamma + g.theta + g.vega + g.residual + r.parts.costs - r.net) < 1e-9)
     if (a.hedgeMarket) assert.equal(r.parts.market, 0)
   }
 })
@@ -125,12 +129,12 @@ function chain(expiry: string, bad: Partial<Quote> = {}, badStrike = 100): Quote
 test("illiquid quotes are excluded", () => {
   const expiry = "2027-03-19"
   const used = (bad: Partial<Quote>) =>
-    new Set(search(setup(), chain(expiry, bad)).flatMap((c) => c.legs.map((l) => l.strike)))
+    new Set(search(setup(), chain(expiry, bad)).candidates.flatMap((c) => c.legs.map((l) => l.strike)))
   assert.ok(used({}).has(100))
   for (const bad of [{ openInterest: 10 }, { bid: 0 }, { iv: 0 }, { ask: 1, bid: 2 }, { ask: 40 }]) {
     assert.ok(!used(bad).has(100), JSON.stringify(bad))
   }
-  assert.equal(search(setup(), chain(expiry).map((q) => ({ ...q, openInterest: 1 }))).length, 0)
+  assert.equal(search(setup(), chain(expiry).map((q) => ({ ...q, openInterest: 1 }))).candidates.length, 0)
 })
 
 test("addSessions skips weekends and holidays", () => {
@@ -145,14 +149,14 @@ test("addSessions skips weekends and holidays", () => {
 test("search ranks candidates and covers singles and verticals", () => {
   const expiries = ["2027-01-15", "2027-03-19"]
   const quotes = expiries.flatMap((e) => chain(e))
-  const found = search(setup(), quotes)
+  const found = search(setup(), quotes).candidates
   assert.ok(found.length > 0)
-  assert.ok(found.some((c) => c.structure === "call") && found.some((c) => c.structure === "call spread"))
+  assert.ok(found.some((c) => c.structure === "call") && found.some((c) => c.structure === "bull call spread"))
   for (let i = 1; i < found.length; i++) assert.ok(found[i - 1].best.expectedReturn >= found[i].best.expectedReturn)
   for (const c of found) assert.ok(c.best.optimal && c.curve.includes(c.best))
 })
 
-test("timing: 200 setups x 8 expiries search in under 3 seconds", () => {
+test("timing: 200 setups x 8 expiries search in under 2 seconds", () => {
   const expiries = ["2026-12-18", "2027-01-15", "2027-02-19", "2027-03-19", "2027-04-16", "2027-06-18", "2027-09-17", "2027-12-17"]
   const strikes = Array.from({ length: 25 }, (_, i) => 70 + 2.5 * i)
   const quotes: Quote[] = []
@@ -169,11 +173,11 @@ test("timing: 200 setups x 8 expiries search in under 3 seconds", () => {
   const setups = Array.from({ length: 200 }, (_, i) => setup({ curve, side: i % 2 ? "bear" : "bull" }))
   const start = performance.now()
   let candidates = 0
-  for (const s of setups) candidates += search(s, quotes).length
+  for (const s of setups) candidates += search(s, quotes).candidates.length
   const ms = performance.now() - start
   console.log(`option-lab search: ${setups.length} setups, ${candidates} candidates, ${ms.toFixed(0)} ms`)
   assert.ok(candidates > 0)
-  assert.ok(ms < 3000)
+  assert.ok(ms < 2000)
 })
 
 test("a quantile never reports a loss beyond the cost", () => {
@@ -211,7 +215,105 @@ test("search drops a spread whose delta has the wrong sign for its side", () => 
     const mid = bsPrice("C", SPOT, strike, RATE, iv, years(expiry))
     return { expiry, type: "C", strike, bid: mid, ask: mid, iv, openInterest: 500, volume: 1 }
   }
-  const spreads = (quotes: Quote[]) => search(setup(), quotes).filter((c) => c.legs.length > 1)
+  const spreads = (quotes: Quote[]) => search(setup(), quotes).candidates.filter((c) => c.legs.length > 1)
   assert.ok(spreads([quote(100, 0.3), quote(110, 0.3)]).length > 0)
   assert.equal(spreads([quote(100, 0.3), quote(110, 2)]).length, 0)
+})
+
+const quote = (expiry: string, type: OptType, strike: number, over: Partial<Quote> = {}, iv = 0.3): Quote => {
+  const mid = bsPrice(type, SPOT, strike, RATE, iv, years(expiry))
+  return { expiry, type, strike, bid: mid * 0.99, ask: mid * 1.01, iv, openInterest: 500, volume: 5, ...over }
+}
+const fullChain = (expiry: string, over: (q: Quote) => Partial<Quote> = () => ({})) =>
+  (["C", "P"] as const).flatMap((t) => [85, 90, 95, 100, 105, 110, 115].map((k) => ({ ...quote(expiry, t, k), ...over(quote(expiry, t, k)) })))
+
+test("search builds every structure for each side from a two-sided chain", () => {
+  const quotes = fullChain("2027-03-19")
+  const kinds = (side: "bull" | "bear") => new Set(search(setup({ side }), quotes).candidates.map((c) => c.structure))
+  assert.deepEqual([...kinds("bull")].sort(), ["bull call spread", "bull put spread", "call"])
+  assert.deepEqual([...kinds("bear")].sort(), ["bear call spread", "bear put spread", "put"])
+  const side = search(setup(), quotes.filter((q) => q.type === "C")).candidates
+  assert.ok(side.length > 0 && side.every((c) => c.structure !== "bull put spread"))
+})
+
+test("a credit spread's capital at risk is width minus credit and its return is on that capital", () => {
+  const expiry = "2027-03-19"
+  const legs = [leg("P", 100, -1, expiry, 0.3, 0.05), leg("P", 90, 1, expiry, 0.3, 0.05)]
+  const r = evaluate(setup(), legs, expiry, 10)
+  const credit = legs[0].bid - legs[1].ask
+  assert.ok(r.entryCost < 0 && Math.abs(r.entryCost + credit) < 1e-12)
+  assert.ok(Math.abs(r.capitalAtRisk - (10 - credit)) < 1e-12)
+  assert.ok(Math.abs(r.expectedReturn - r.net / r.capitalAtRisk) < 1e-12)
+  assert.ok(Math.abs((r.maxGain ?? NaN) - credit) < 1e-12 && r.maxLoss === r.capitalAtRisk)
+  assert.ok(r.probProfit > 0 && r.probProfit < 1 && r.breakevenMove !== null && Math.abs(r.breakevenMove) < 0.05)
+  assert.ok(r.p10 >= -1 && r.p90 <= 10 / r.capitalAtRisk)
+  const debit = evaluate(setup(), [leg("C", 100, 1, expiry), leg("C", 110, -1, expiry)], expiry, 10)
+  assert.ok(Math.abs((debit.maxGain ?? NaN) - (10 - debit.capitalAtRisk)) < 1e-12 && debit.capitalAtRisk === debit.entryCost)
+  assert.equal(evaluate(setup(), [leg("C", 100, 1, expiry)], expiry, 10).maxGain, null)
+})
+
+test("flags: short leg in the money and wide markets", () => {
+  const expiry = "2027-03-19"
+  const flags = (legs: Leg[]) => evaluate(setup(), legs, expiry, 5).flags
+  assert.deepEqual(flags([leg("P", 105, -1, expiry), leg("P", 90, 1, expiry)]), ["assignment risk"])
+  assert.deepEqual(flags([leg("P", 95, -1, expiry), leg("P", 90, 1, expiry)]), [])
+  assert.deepEqual(flags([leg("C", 95, -1, expiry), leg("C", 110, 1, expiry)]), ["assignment risk"])
+  assert.deepEqual(flags([leg("C", 100, 1, expiry, 0.3, 1)]), ["wide market"])
+  assert.deepEqual(flags([leg("C", 90, 1, expiry)]), [])
+})
+
+test("metrics: delta over theta, delta per dollar and liquidity", () => {
+  const expiry = "2027-03-19"
+  const r = evaluate(setup(), [leg("C", 100, 1, expiry, 0.3, 0.1)], expiry, 5)
+  assert.ok(Math.abs((r.deltaPerTheta ?? NaN) - r.greeks.delta / Math.abs(r.greeks.theta)) < 1e-12)
+  assert.ok(Math.abs(r.deltaPerDollar - (r.greeks.delta * SPOT) / r.capitalAtRisk) < 1e-12)
+  const mk = (halfSpread: number, openInterest: number) =>
+    evaluate(setup(), [{ ...leg("C", 100, 1, expiry, 0.3, halfSpread), openInterest }], expiry, 5)
+  assert.equal(mk(0, 10000).liquidity, 100)
+  assert.equal(mk(0, 100).liquidity, 50)
+  assert.equal(mk(0, 1).liquidity, 0)
+  assert.ok(mk(0.9, 10000).liquidity < 100)
+  // a deep out-of-the-money option has no theta at this precision
+  assert.equal(evaluate(setup(), [leg("C", 1000, 1, expiry, 0.05)], expiry, 5).deltaPerTheta, null)
+})
+
+test("a negative IV shift hurts a bought option and shows up as vega", () => {
+  const expiry = "2027-03-19"
+  const calls = [leg("C", 100, 1, expiry)]
+  const base = evaluate(setup(), calls, expiry, 10)
+  const crush = evaluate(setup(), calls, expiry, 10, { ivShift: -10 })
+  assert.ok(crush.net < base.net && crush.greekParts.vega < 0 && base.greekParts.vega === 0)
+})
+
+test("recommended is the best liquid candidate without assignment risk, with a reason", () => {
+  const expiry = "2027-03-19"
+  const quotes = fullChain(expiry)
+  const { candidates, recommended, reason } = search(setup(), quotes)
+  const eligible = candidates.filter((c) => c.best.liquidity >= 40 && !c.best.flags.includes("assignment risk"))
+  assert.ok(eligible.length > 0 && recommended === eligible[0])
+  assert.deepEqual(candidates.filter((c) => c.recommended), [recommended])
+  assert.match(reason, /^(Beats the next best|Best expected return)/)
+
+  const top = candidates[0]
+  if (recommended === top) {
+    const next = candidates[1]
+    const pts = ((top.best.expectedReturn - next.best.expectedReturn) * 100).toFixed(1)
+    assert.ok(reason.includes(`by ${pts} points`) && reason.includes(`(${next.structure} ${next.legs.map((l) => `$${l.strike}`).join("/")}, `))
+  }
+
+  const thin = search(setup(), quotes.map((q) => ({ ...q, openInterest: 20 })), { minOpenInterest: 1 })
+  assert.ok(thin.candidates.every((c) => c.best.liquidity < 40))
+  assert.equal(thin.recommended, thin.candidates[0])
+  assert.match(thin.reason, /^No trade has liquidity/)
+  assert.deepEqual(search(setup(), []), { candidates: [], recommended: null, reason: "" })
+})
+
+test("pickRecommended skips illiquid or assignment-risk candidates and flags the fallback", () => {
+  const { candidates } = search(setup(), fullChain("2027-03-19"))
+  const ok = pickRecommended(candidates)
+  assert.ok(ok.pick && !ok.fallback && !ok.pick.best.flags.includes("assignment risk"))
+  const risky = candidates.filter((c) => c.best.flags.includes("assignment risk"))
+  assert.ok(risky.length > 0)
+  assert.deepEqual(pickRecommended(risky), { pick: risky[0], fallback: true })
+  assert.deepEqual(pickRecommended([]), { pick: null, fallback: false })
 })

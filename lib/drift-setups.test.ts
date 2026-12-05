@@ -57,7 +57,20 @@ test("no chain, no spot or no curve gives null", () => {
 })
 
 test("legsLabel names each leg", () => {
-  const leg = { type: "P", strike: 152.5, bid: 1, ask: 1, iv: 0.3 } as const
+  const leg = { type: "P", strike: 152.5, bid: 1, ask: 1, iv: 0.3, openInterest: 500 } as const
   assert.equal(legsLabel([{ ...leg, qty: 1 }]), "Buy $152.5 put")
   assert.equal(legsLabel([{ ...leg, qty: 1 }, { ...leg, strike: 135, qty: -1 }]), "Buy $152.5 put · sell $135 put")
+})
+
+test("a credit spread leads with the sold leg", () => {
+  const leg = { type: "P", strike: 100, bid: 1, ask: 1, iv: 0.3, openInterest: 500 } as const
+  assert.equal(legsLabel([{ ...leg, qty: -1 }, { ...leg, strike: 90, qty: 1 }]), "Sell $100 put · buy $90 put")
+})
+
+test("a chain with calls and puts passes both through", () => {
+  const MID_P = bsPrice("P", 100, 95, 0.04, 0.3, (Date.parse("2027-03-19") - Date.parse("2026-12-07")) / 86400000 / 365)
+  const mixed = { ...row, chain: [...row.chain!, ["2027-03-19", "P", 95, MID_P - 0.05, MID_P + 0.05, null, 300, 5]] } as typeof row
+  const { quotes } = toEngine(mixed, curve)!
+  assert.deepEqual(quotes.map((q) => q.type), ["C", "C", "P"])
+  assert.ok(Math.abs(quotes[2].iv - 0.3) < 1e-6)
 })

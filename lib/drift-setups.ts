@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { pooledPath } from "./drift-paths.ts"
-import { bsPrice, type Leg, type OptType, type Quote, type Setup } from "./option-lab.ts"
+import { bsPrice, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -59,6 +59,33 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
 
 /** "Buy $150 call · sell $165 call". */
 export const legsLabel = (legs: Leg[]) =>
-  legs.map((l) => `${l.qty > 0 ? "Buy" : "sell"} $${l.strike} ${l.type === "C" ? "call" : "put"}`).join(" · ")
+  legs.map((l, i) => `${l.qty > 0 ? "buy" : "sell"} $${l.strike} ${l.type === "C" ? "call" : "put"}`.replace(/^./, (c) => (i ? c : c.toUpperCase()))).join(" · ")
 
 export const daysLabel = (n: number) => `${n} day${n === 1 ? "" : "s"}`
+
+export type TradeKind = "any" | "option" | "debit" | "credit"
+const TRADE_KINDS: TradeKind[] = ["any", "option", "debit", "credit"]
+
+/** What the live list shows for a setup: its recommended trade, and whether no trade passed the liquidity and assignment filters. */
+export type Choice = {
+  structure: Structure
+  expiry: string
+  legs: Leg[]
+  best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
+  fallback: boolean
+}
+
+/** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
+export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Choice | null> | null {
+  const input = toEngine(row, curveRows)
+  if (!input) return null
+  const { candidates } = search(input.setup, input.quotes, { hedgeMarket: row.side === "bear" })
+  return Object.fromEntries(
+    TRADE_KINDS.map((kind) => {
+      const { pick, fallback } = pickRecommended(candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind))
+      if (!pick) return [kind, null]
+      const { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity } = pick.best
+      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity }, fallback }]
+    }),
+  ) as Record<TradeKind, Choice | null>
+}

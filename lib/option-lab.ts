@@ -28,10 +28,15 @@ export type Assumptions = {
   hedgeMarket: boolean
   minOpenInterest: number
   maxSpreadPct: number
+  /** Vol points added to every leg's implied volatility at exit; negative for an earnings IV crush. */
+  ivShift: number
 }
 
-export type Leg = { type: OptType; strike: number; qty: 1 | -1; bid: number; ask: number; iv: number }
+/** The first leg is the near-the-money one: its volatility drives the stock's modelled moves. */
+export type Leg = { type: OptType; strike: number; qty: 1 | -1; bid: number; ask: number; iv: number; openInterest: number }
 export type Parts = { carry: number; cash: number; market: number; drift: number; costs: number }
+/** Expected P&L per share by Greek, from entry Greeks; residual is what they do not explain. Plus `Parts.costs`, it sums to net. */
+export type GreekParts = { delta: number; gamma: number; theta: number; vega: number; residual: number }
 /** Per share; theta per calendar day, vega per vol point. */
 export type Greeks = { delta: number; gamma: number; theta: number; vega: number }
 
@@ -39,9 +44,17 @@ export type Result = {
   h: number
   exitDate: string
   optimal: boolean
+  /** Signed per share: negative is a credit received. */
   entryCost: number
   mid: number
   net: number
+  /** The most that can be lost at expiry, per share: the debit, or width minus credit. */
+  capitalAtRisk: number
+  /** Per share at expiry; null when unlimited (a long call). */
+  maxGain: number | null
+  /** Per share at expiry, as a positive number. */
+  maxLoss: number
+  /** Net over capital at risk. */
   expectedReturn: number
   returnPerSession: number
   probProfit: number
@@ -51,18 +64,35 @@ export type Result = {
   /** Stock move from spot at which the exit value after costs equals the entry cost, or null if it never does. */
   breakevenMove: number | null
   parts: Parts
+  greekParts: GreekParts
   greeks: Greeks
+  /** "assignment risk" (a short leg is in the money) and "wide market" (a leg's spread exceeds 10% of mid). */
+  flags: string[]
+  /** Delta over |theta per day|; null when theta is about zero. */
+  deltaPerTheta: number | null
+  /** Delta in dollars of stock per dollar at risk. */
+  deltaPerDollar: number
+  /** 0-100: tightest-market score times open-interest score of the worst leg, 15% spread and 10,000 contracts scoring zero and full. */
+  liquidity: number
 }
 
+export type Structure = "call" | "bull call spread" | "bull put spread" | "put" | "bear put spread" | "bear call spread"
+
+export const kindOf = (s: Structure): "option" | "debit" | "credit" =>
+  s === "call" || s === "put" ? "option" : s === "bull put spread" || s === "bear call spread" ? "credit" : "debit"
+
 export type Candidate = {
-  structure: "call" | "call spread" | "put" | "put spread"
+  structure: Structure
   expiry: string
   legs: Leg[]
   best: Result
   curve: Result[]
+  recommended: boolean
 }
 
-export const DEFAULTS: Assumptions = { rvRatio: 0.9, erp: 0.05, hedgeMarket: false, minOpenInterest: 100, maxSpreadPct: 0.15 }
+export type SearchResult = { candidates: Candidate[]; recommended: Candidate | null; reason: string }
+
+export const DEFAULTS: Assumptions = { rvRatio: 0.9, erp: 0.05, hedgeMarket: false, minOpenInterest: 100, maxSpreadPct: 0.15, ivShift: 0 }
 const HOLD_GRID = [1, 2, 3, 5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 55, 59]
 const MS_DAY = 86400000
 
@@ -80,7 +110,12 @@ function dayOf(iso: string): number {
   return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / MS_DAY
 }
 
-const isoOf = (day: number) => new Date(day * MS_DAY).toISOString().slice(0, 10)
+const ISO = new Map<number, string>()
+const isoOf = (day: number) => {
+  let iso = ISO.get(day)
+  if (!iso) ISO.set(day, (iso = new Date(day * MS_DAY).toISOString().slice(0, 10)))
+  return iso
+}
 
 function isSession(day: number): boolean {
   const w = (day + 4) % 7
@@ -174,9 +209,10 @@ function structureGreeks(S: number, r: number, legs: Leg[], tau: number): Greeks
 }
 
 /** Adds qty times the leg's Black-Scholes value at each exit node into out. */
-function addLeg(out: Float64Array, leg: Leg, base: number, r: number, tau: number) {
-  const sq = leg.iv * Math.sqrt(tau)
-  const k0 = Math.log(base / leg.strike) + (r + 0.5 * leg.iv * leg.iv) * tau
+function addLeg(out: Float64Array, leg: Leg, base: number, r: number, tau: number, ivx: number) {
+  const iv = Math.max(leg.iv + ivx, 0.01)
+  const sq = iv * Math.sqrt(tau)
+  const k0 = Math.log(base / leg.strike) + (r + 0.5 * iv * iv) * tau
   const pvK = leg.strike * Math.exp(-r * tau)
   const call = leg.type === "C"
   for (let i = 0; i < N; i++) {
@@ -191,65 +227,107 @@ function addLeg(out: Float64Array, leg: Leg, base: number, r: number, tau: numbe
   }
 }
 
-function expectedValue(out: Float64Array, legs: Leg[], base: number, r: number, tau: number): number {
+function expectedValue(out: Float64Array, legs: Leg[], base: number, r: number, tau: number, ivx: number): number {
   out.fill(0)
-  for (let j = 0; j < legs.length; j++) addLeg(out, legs[j], base, r, tau)
+  for (let j = 0; j < legs.length; j++) addLeg(out, legs[j], base, r, tau, ivx)
   let sum = 0
   for (let i = 0; i < N; i++) sum += W[i] * out[i]
   return sum
 }
 
-// A long position can lose at most its cost, so the exit half-spread cannot push a quantile below -100%.
-function quantile(vals: Float64Array, q: number, hs: number, entry: number): number {
+// Capital at risk is the most that can be lost, so the exit half-spread cannot push a quantile below -100%.
+function quantile(vals: Float64Array, q: number, hs: number, entry: number, cap: number): number {
   const asc = vals[N - 1] >= vals[0]
   let cum = 0
   for (let k = 0; k < N; k++) {
     const i = asc ? k : N - 1 - k
     cum += W[i]
-    if (cum >= q - 1e-12) return Math.max(-1, (vals[i] - hs - entry) / entry)
+    if (cum >= q - 1e-12) return Math.max(-1, (vals[i] - hs - entry) / cap)
   }
-  return Math.max(-1, (vals[asc ? N - 1 : 0] - hs - entry) / entry)
+  return Math.max(-1, (vals[asc ? N - 1 : 0] - hs - entry) / cap)
 }
 
-function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h: number, A: Assumptions, greeks: Greeks): Result {
-  const { spot: S, rate: r, daysElapsed: da, curve } = setup
-  const t = (exitDay - dayOf(setup.entryDate)) / 365
-  const long = legs.find((l) => l.qty === 1) ?? legs[0]
-  const sig = A.rvRatio * long.iv
-  const s = sig * Math.sqrt(t)
+function setNodes(s: number) {
   for (let i = 0; i < N; i++) {
     SZ[i] = s * Z[i]
     EZ[i] = Math.exp(SZ[i])
   }
+}
+
+function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h: number, A: Assumptions, greeks: Greeks): Result {
+  const { spot: S, rate: r, daysElapsed: da, curve } = setup
+  const entryDay = dayOf(setup.entryDate)
+  const t = (exitDay - entryDay) / 365
+  const sig = A.rvRatio * legs[0].iv
+  const s = sig * Math.sqrt(t)
+  setNodes(s)
   const tau = (expiryDay - exitDay) / 365
 
   let mid = 0
   let hs = 0
+  let maxPct = 0
+  let minOI = Infinity
+  let assignment = false
   for (const l of legs) {
     mid += (l.qty * (l.bid + l.ask)) / 2
     hs += (l.ask - l.bid) / 2
+    maxPct = Math.max(maxPct, (l.ask - l.bid) / ((l.ask + l.bid) / 2))
+    minOI = Math.min(minOI, l.openInterest)
+    // shortcut: early exercise of a short call before an ex-dividend date is not modelled, add dividends if it matters.
+    if (l.qty < 0 && (l.type === "C" ? l.strike < S : l.strike > S)) assignment = true
   }
+  const flags = [...(assignment ? ["assignment risk"] : []), ...(maxPct > 0.1 ? ["wide market"] : [])]
+  // Pay the ask on what we buy and receive the bid on what we sell; negative is a credit.
   const entry = mid + hs
+  const width = legs.length > 1 ? Math.abs(legs[0].strike - legs[1].strike) : 0
+  const cap = entry < 0 ? width + entry : entry
+  const maxGain = entry < 0 ? -entry : legs.length > 1 ? width - entry : legs[0].type === "C" ? null : legs[0].strike - entry
+  const ivx = A.ivShift / 100
 
   const market = A.hedgeMarket ? 0 : A.erp * t
   const lnDrift = Math.log1p(Math.max(curve[da + h] - curve[da], -0.99))
   const lnBase = Math.log(S) - 0.5 * sig * sig * t
   const base = (m: number) => Math.exp(lnBase + m)
 
-  const eFull = expectedValue(FULL, legs, base(r * t + market + lnDrift), r, tau)
-  const eCarry = expectedValue(ALT, legs, base(r * t), r, tau)
-  const eNoDrift = A.hedgeMarket ? eCarry : expectedValue(ALT, legs, base(r * t + market), r, tau)
-
-  const growth = Math.exp(r * t)
-  const parts: Parts = {
-    carry: eCarry - mid * growth,
-    cash: mid * (growth - 1),
-    market: eNoDrift - eCarry,
-    drift: eFull - eNoDrift,
-    costs: -2 * hs,
+  const sBase = base(r * t + market + lnDrift)
+  const eFull = expectedValue(FULL, legs, sBase, r, tau, ivx)
+  // Two thirds of the pricing work, and only the selected trade's chart reads it, so it runs on first access.
+  let parts: Parts | undefined
+  const getParts = (): Parts => {
+    if (parts) return parts
+    setNodes(s)
+    const eCarry = expectedValue(ALT, legs, base(r * t), r, tau, ivx)
+    const eNoDrift = A.hedgeMarket ? eCarry : expectedValue(ALT, legs, base(r * t + market), r, tau, ivx)
+    const growth = Math.exp(r * t)
+    return (parts = {
+      carry: eCarry - mid * growth,
+      cash: mid * (growth - 1),
+      market: eNoDrift - eCarry,
+      drift: eFull - eNoDrift,
+      costs: -2 * hs,
+    })
   }
   // shortcut: exit half-spread equals the entry one, real spreads move; model them if costs dominate.
   const net = eFull - hs - entry
+
+  let eMove = 0
+  let eMove2 = 0
+  for (let i = 0; i < N; i++) {
+    const dS = sBase * EZ[i] - S
+    eMove += W[i] * dS
+    eMove2 += W[i] * dS * dS
+  }
+  const gDelta = greeks.delta * eMove
+  const gGamma = 0.5 * greeks.gamma * eMove2
+  const gTheta = greeks.theta * (exitDay - entryDay)
+  const gVega = greeks.vega * A.ivShift
+  const greekParts: GreekParts = {
+    delta: gDelta,
+    gamma: gGamma,
+    theta: gTheta,
+    vega: gVega,
+    residual: eFull - mid - (gDelta + gGamma + gTheta + gVega),
+  }
 
   let probProfit = 0
   for (let i = 0; i < N; i++) if (FULL[i] > entry + hs) probProfit += W[i]
@@ -261,7 +339,6 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     const b = FULL[i + 1] - target
     if ((a < 0 && b >= 0) || (a > 0 && b <= 0)) {
       const f = a / (a - b)
-      const sBase = base(r * t + market + lnDrift)
       const sLo = sBase * EZ[i]
       const sHi = sBase * EZ[i + 1]
       breakevenMove = (sLo + (sHi - sLo) * f) / S - 1
@@ -272,7 +349,8 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     }
   }
 
-  const expectedReturn = net / entry
+  const expectedReturn = net / cap
+  const clamp = (x: number) => Math.min(1, Math.max(0, x))
   return {
     h,
     exitDate: isoOf(exitDay),
@@ -280,15 +358,25 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     entryCost: entry,
     mid,
     net,
+    capitalAtRisk: cap,
+    maxGain,
+    maxLoss: cap,
     expectedReturn,
     returnPerSession: expectedReturn / h,
     probProfit,
-    p10: quantile(FULL, 0.1, hs, entry),
-    p50: quantile(FULL, 0.5, hs, entry),
-    p90: quantile(FULL, 0.9, hs, entry),
+    p10: quantile(FULL, 0.1, hs, entry, cap),
+    p50: quantile(FULL, 0.5, hs, entry, cap),
+    p90: quantile(FULL, 0.9, hs, entry, cap),
     breakevenMove,
-    parts,
+    get parts() {
+      return getParts()
+    },
+    greekParts,
     greeks,
+    flags,
+    deltaPerTheta: Math.abs(greeks.theta) < 1e-6 ? null : greeks.delta / Math.abs(greeks.theta),
+    deltaPerDollar: (greeks.delta * S) / cap,
+    liquidity: Math.round(100 * clamp(1 - maxPct / 0.15) * clamp(Math.log10(minOI) / 4)),
   }
 }
 
@@ -331,22 +419,46 @@ export function holdCurve(setup: Setup, legs: Leg[], expiry: string, assumptions
   return buildCurve(setup, legs, eDay, validHolds(setup, eDay), withDefaults(assumptions))
 }
 
-const toLeg = (q: Quote, qty: 1 | -1): Leg => ({ type: q.type, strike: q.strike, qty, bid: q.bid, ask: q.ask, iv: q.iv })
+const toLeg = (q: Quote, qty: 1 | -1): Leg => ({ type: q.type, strike: q.strike, qty, bid: q.bid, ask: q.ask, iv: q.iv, openInterest: q.openInterest })
 
-/** Every expiry x structure x hold for the setup's side, ranked by expected return at each one's best hold. */
-export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assumptions> = {}): Candidate[] {
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const name = (c: Candidate) => `${c.structure} ${c.legs.map((l) => `$${l.strike}`).join("/")}, ${+c.expiry.slice(8)} ${MONTHS[+c.expiry.slice(5, 7) - 1]}`
+const eligible = (c: { best: { liquidity: number; flags: string[] } }) => c.best.liquidity >= 40 && !c.best.flags.includes("assignment risk")
+
+/** The best-ranked candidate that is liquid (40+) with no assignment risk; `fallback` when none is and the top one is returned. */
+export function pickRecommended<C extends { best: { liquidity: number; flags: string[] } }>(ranked: C[]): { pick: C | null; fallback: boolean } {
+  const pick = ranked.find(eligible)
+  return { pick: pick ?? ranked[0] ?? null, fallback: !pick && ranked.length > 0 }
+}
+
+function recommend(ranked: Candidate[]): { recommended: Candidate | null; reason: string } {
+  const top = ranked[0]
+  if (!top) return { recommended: null, reason: "" }
+  const { pick, fallback } = pickRecommended(ranked)
+  const recommended = pick!
+  recommended.recommended = true
+  const points = (a: Candidate, b: Candidate) => ((a.best.expectedReturn - b.best.expectedReturn) * 100).toFixed(1)
+  if (fallback) return { recommended, reason: "No trade has liquidity of at least 40 and no assignment risk, so this is the best expected return overall." }
+  if (recommended !== top) {
+    const why = [top.best.liquidity < 40 && "is thinly traded", top.best.flags.includes("assignment risk") && "has a short leg in the money"].filter(Boolean).join(" and ")
+    return { recommended, reason: `Best expected return on capital at risk among liquid trades with no assignment risk. The top-ranked trade (${name(top)}) is ${points(top, recommended)} points higher but ${why}.` }
+  }
+  const next = ranked[1]
+  return { recommended, reason: next ? `Beats the next best (${name(next)}) by ${points(top, next)} points of expected return on capital at risk.` : "The only trade that passes the filters." }
+}
+
+/** Every expiry x structure x hold for the setup's side, ranked by expected return on capital at risk at each one's best hold. */
+export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assumptions> = {}): SearchResult {
   const A = withDefaults(assumptions)
   const bull = setup.side === "bull"
-  const type: OptType = bull ? "C" : "P"
-  const byExpiry = new Map<string, Quote[]>()
+  const byExpiry = new Map<string, Record<OptType, Quote[]>>()
   for (const q of quotes) {
     const mid = (q.bid + q.ask) / 2
-    const usable =
-      q.type === type && q.bid > 0 && q.ask >= q.bid && q.iv > 0 && q.openInterest >= A.minOpenInterest && (q.ask - q.bid) / mid <= A.maxSpreadPct
+    const usable = q.bid > 0 && q.ask >= q.bid && q.iv > 0 && q.openInterest >= A.minOpenInterest && (q.ask - q.bid) / mid <= A.maxSpreadPct
     if (!usable) continue
-    const list = byExpiry.get(q.expiry)
-    if (list) list.push(q)
-    else byExpiry.set(q.expiry, [q])
+    let e = byExpiry.get(q.expiry)
+    if (!e) byExpiry.set(q.expiry, (e = { C: [], P: [] }))
+    e[q.type].push(q)
   }
 
   const entryDay = dayOf(setup.entryDate)
@@ -357,33 +469,42 @@ export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assum
     const holds = validHolds(setup, eDay)
     if (T <= 0 || !holds.length) continue
 
-    const add = (legs: Leg[]) => {
-      if (legs.reduce((sum, l) => sum + (l.qty > 0 ? l.ask : -l.bid), 0) <= 0) return
+    const add = (structure: Structure, legs: Leg[]) => {
+      const entry = legs.reduce((sum, l) => sum + (l.qty > 0 ? l.ask : -l.bid), 0)
+      const width = legs.length > 1 ? Math.abs(legs[0].strike - legs[1].strike) : 0
+      if (kindOf(structure) === "credit" ? entry >= 0 || width + entry <= 0 : entry <= 0) return
       const curve = buildCurve(setup, legs, eDay, holds, A)
       const best = curve.find((r) => r.optimal)
       if (!best || !Number.isFinite(best.expectedReturn)) return
       // A spread whose short leg's delta outweighs the long's would bet against the side's own drift.
       if (legs.length > 1 && (bull ? best.greeks.delta <= 0 : best.greeks.delta >= 0)) return
-      const spread = legs.length > 1
-      out.push({ structure: bull ? (spread ? "call spread" : "call") : spread ? "put spread" : "put", expiry, legs, best, curve })
+      out.push({ structure, expiry, legs, best, curve, recommended: false })
     }
 
-    const dist = (q: Quote) => Math.abs(q.strike - setup.spot)
-    const nearest = [...qs].sort((a, b) => dist(a) - dist(b)).slice(0, 3)
-    const seen = new Set<string>()
-    for (const long of nearest) {
-      add([toLeg(long, 1)])
-      const further = qs.filter((q) => (bull ? q.strike > long.strike : q.strike < long.strike))
-      if (!further.length) continue
-      for (const k of [0.5, 1, 1.5]) {
-        const target = setup.spot * Math.exp((bull ? k : -k) * long.iv * Math.sqrt(T))
-        const short = further.reduce((a, b) => (Math.abs(b.strike - target) < Math.abs(a.strike - target) ? b : a))
-        const key = `${long.strike}/${short.strike}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        add([toLeg(long, 1), toLeg(short, -1)])
+    const nearest = (list: Quote[]) =>
+      [...list].sort((a, b) => Math.abs(a.strike - setup.spot) - Math.abs(b.strike - setup.spot)).slice(0, 3)
+    // The near-the-money leg (bought for a debit, sold for a credit) pairs with the strike nearest 0.5/1/1.5 SD away in direction dir.
+    const verticals = (list: Quote[], structure: Structure, qty: 1 | -1, dir: 1 | -1) => {
+      const seen = new Set<string>()
+      for (const a of nearest(list)) {
+        const further = list.filter((q) => dir * (q.strike - a.strike) > 0)
+        if (!further.length) continue
+        for (const k of [0.5, 1, 1.5]) {
+          const target = setup.spot * Math.exp(dir * k * a.iv * Math.sqrt(T))
+          const b = further.reduce((x, y) => (Math.abs(y.strike - target) < Math.abs(x.strike - target) ? y : x))
+          const key = `${a.strike}/${b.strike}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          add(structure, [toLeg(a, qty), toLeg(b, qty === 1 ? -1 : 1)])
+        }
       }
     }
+
+    const main = bull ? qs.C : qs.P
+    for (const a of nearest(main)) add(bull ? "call" : "put", [toLeg(a, 1)])
+    verticals(main, bull ? "bull call spread" : "bear put spread", 1, bull ? 1 : -1)
+    verticals(bull ? qs.P : qs.C, bull ? "bull put spread" : "bear call spread", -1, bull ? -1 : 1)
   }
-  return out.sort((a, b) => b.best.expectedReturn - a.best.expectedReturn)
+  const candidates = out.sort((a, b) => b.best.expectedReturn - a.best.expectedReturn)
+  return { candidates, ...recommend(candidates) }
 }
