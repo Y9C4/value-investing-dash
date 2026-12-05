@@ -15,7 +15,7 @@ import {
 import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { chooseTrades, daysLabel, legsLabel, type Choice } from "@/lib/drift-setups"
+import { chooseTrades, daysLabel, legsLabel, type Slot } from "@/lib/drift-setups"
 import { DEFAULTS } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
@@ -93,8 +93,8 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const rows = all
     .filter((s) => (s.side === "bear") === bear)
     .map((setup) => {
-      const best: Choice | undefined = (study && chooseTrades(setup, study.curve)?.[kind]) || undefined
-      return { setup, best }
+      const slot: Slot = (study && chooseTrades(setup, study.curve)?.[kind]) || null
+      return { setup, best: slot && slot !== "untradable" ? slot : undefined, untradable: slot === "untradable" }
     })
     .sort((a, b) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity))
 
@@ -233,7 +233,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     <Th label="Buy by" info="The next session after the latest price data. The model prices the trade as bought then, at the ask." />
                     <Th label="Sell on" info="Where an extra day's expected drift stops paying for that day's time decay. The number is trading days held. It is never later than the session before the next report. No edge means no holding period is expected to profit." />
                     <Th label="Expiry" info="When the option or spread expires. The model keeps at least a week of life after the sell date, clear of the final-week decay." />
-                    <Th label="Trade" info="The recommended trade for this setup: the best expected return among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. A marker appears when no trade passes those filters and the best overall is shown instead." />
+                    <Th label="Trade" info="The recommended trade for this setup: the best expected return among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. A marker flags a wide market. If no trade passes, the row says so." />
                     <Th label="Cost" className="text-right" info="Net amount per share times 100, since one contract covers 100 shares, at the ask for what you buy and the bid for what you sell. A debit is the cost; a credit (shown with cr) is money received." />
                     <Th label="Exp. return" title="Expected return" className="text-right" info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date, after paying the bid-ask gap on the way in and out. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of implied, a ${formatPct(DEFAULTS.erp, 0)} equity premium for owning the stock, implied volatility unchanged, and the same bid-ask gap at exit. A model, not a forecast.`} />
                     <Th label="Chance" title="Chance of profit" className="text-right" info="The share of modelled outcomes in which the trade sells for more than it cost." />
@@ -241,7 +241,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map(({ setup: s, best }) => {
+                  {rows.map(({ setup: s, best, untradable }) => {
                     const r = best?.best
                     const gap = !r || !best
                     const dash = (cls?: string) => <TableCell className={cn("font-figure", cls)}>{DASH}</TableCell>
@@ -250,7 +250,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                         <TableCell>
                           <Link
                             href={`/drift/trades/${encodeURIComponent(s.ticker)}`}
-                            title={gap ? (s.note ?? "No option fits the model's liquidity filters") : undefined}
+                            title={gap && !untradable ? (s.note ?? "No option fits the model's liquidity filters") : undefined}
                             className="font-medium text-foreground after:absolute after:inset-0 hover:underline"
                           >
                             {s.ticker}
@@ -272,7 +272,20 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                         </TableCell>
                         {gap ? (
                           <>
-                            {dash()}{dash()}{dash()}{dash()}{dash("text-right")}{dash("text-right")}{dash("text-right")}{dash("text-right")}
+                            {dash()}
+                            {untradable ? (
+                              <TableCell className="font-figure">
+                                <span className="inline-flex items-center gap-1">
+                                  No tradable trade
+                                  <Info title="No tradable trade" side="bottom" className="relative z-10">
+                                    Every candidate fails the liquidity filter (a score of at least 40) or has a sold leg already in the money, so none is recommended.
+                                  </Info>
+                                </span>
+                              </TableCell>
+                            ) : (
+                              dash()
+                            )}
+                            {dash()}{dash()}{dash("text-right")}{dash("text-right")}{dash("text-right")}{dash("text-right")}
                           </>
                         ) : (
                           <>
@@ -294,10 +307,9 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                             <TableCell className="font-figure">{expiryDate.format(dateOnly(best.expiry))}</TableCell>
                             <TableCell className="min-w-44 whitespace-normal">
                               {legsLabel(best.legs)}
-                              {best.fallback && (
-                                <Info title="Best of a weak field" side="bottom" className="relative z-10 ml-1 inline-block align-text-bottom text-overvalued">
-                                  No trade for this setup has liquidity of at least 40 and no assignment risk, so this is the best expected return overall.
-                                  {r.flags.map((f) => ` ${f[0].toUpperCase()}${f.slice(1)}: ${FLAG_INFO[f]}`).join("")}
+                              {r.flags.length > 0 && (
+                                <Info title={r.flags.join(" and ")} side="bottom" className="relative z-10 ml-1 inline-block align-text-bottom text-overvalued">
+                                  {r.flags.map((f) => `${f[0].toUpperCase()}${f.slice(1)}: ${FLAG_INFO[f]}`).join(" ")}
                                 </Info>
                               )}
                             </TableCell>

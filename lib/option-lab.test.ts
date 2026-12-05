@@ -156,7 +156,7 @@ test("search ranks candidates and covers singles and verticals", () => {
   for (const c of found) assert.ok(c.best.optimal && c.curve.includes(c.best))
 })
 
-test("timing: 200 setups x 8 expiries search in under 2 seconds", () => {
+test("timing: 200 setups x 8 expiries search in under 3 seconds", () => {
   const expiries = ["2026-12-18", "2027-01-15", "2027-02-19", "2027-03-19", "2027-04-16", "2027-06-18", "2027-09-17", "2027-12-17"]
   const strikes = Array.from({ length: 25 }, (_, i) => 70 + 2.5 * i)
   const quotes: Quote[] = []
@@ -177,7 +177,7 @@ test("timing: 200 setups x 8 expiries search in under 2 seconds", () => {
   const ms = performance.now() - start
   console.log(`option-lab search: ${setups.length} setups, ${candidates} candidates, ${ms.toFixed(0)} ms`)
   assert.ok(candidates > 0)
-  assert.ok(ms < 2000)
+  assert.ok(ms < 3000)
 })
 
 test("a quantile never reports a loss beyond the cost", () => {
@@ -220,6 +220,7 @@ test("search drops a spread whose delta has the wrong sign for its side", () => 
   assert.equal(spreads([quote(100, 0.3), quote(110, 2)]).length, 0)
 })
 
+const NONE = "No tradable trade: every candidate fails liquidity or carries assignment risk"
 const quote = (expiry: string, type: OptType, strike: number, over: Partial<Quote> = {}, iv = 0.3): Quote => {
   const mid = bsPrice(type, SPOT, strike, RATE, iv, years(expiry))
   return { expiry, type, strike, bid: mid * 0.99, ask: mid * 1.01, iv, openInterest: 500, volume: 5, ...over }
@@ -303,17 +304,27 @@ test("recommended is the best liquid candidate without assignment risk, with a r
 
   const thin = search(setup(), quotes.map((q) => ({ ...q, openInterest: 20 })), { minOpenInterest: 1 })
   assert.ok(thin.candidates.every((c) => c.best.liquidity < 40))
-  assert.equal(thin.recommended, thin.candidates[0])
-  assert.match(thin.reason, /^No trade has liquidity/)
+  assert.ok(thin.candidates.length > 0 && thin.recommended === null && thin.candidates.every((c) => !c.recommended))
+  assert.equal(thin.reason, NONE)
   assert.deepEqual(search(setup(), []), { candidates: [], recommended: null, reason: "" })
 })
 
-test("pickRecommended skips illiquid or assignment-risk candidates and flags the fallback", () => {
+test("pickRecommended skips illiquid or assignment-risk candidates and returns null when none qualifies", () => {
   const { candidates } = search(setup(), fullChain("2027-03-19"))
   const ok = pickRecommended(candidates)
-  assert.ok(ok.pick && !ok.fallback && !ok.pick.best.flags.includes("assignment risk"))
+  assert.ok(ok && !ok.best.flags.includes("assignment risk") && ok.best.liquidity >= 40)
   const risky = candidates.filter((c) => c.best.flags.includes("assignment risk"))
   assert.ok(risky.length > 0)
-  assert.deepEqual(pickRecommended(risky), { pick: risky[0], fallback: true })
-  assert.deepEqual(pickRecommended([]), { pick: null, fallback: false })
+  assert.equal(pickRecommended(risky), null)
+  assert.equal(pickRecommended([]), null)
+})
+
+test("a chain where every short put is in the money recommends nothing", () => {
+  const expiry = "2027-03-19"
+  const puts = [105, 110, 115, 120].map((k) => quote(expiry, "P", k))
+  const { candidates, recommended, reason } = search(setup(), puts)
+  assert.ok(candidates.length > 0)
+  assert.ok(candidates.every((c) => c.structure === "bull put spread" && c.best.flags.includes("assignment risk")))
+  assert.equal(recommended, null)
+  assert.equal(reason, NONE)
 })

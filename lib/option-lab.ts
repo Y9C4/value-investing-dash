@@ -61,6 +61,8 @@ export type Result = {
   p10: number
   p50: number
   p90: number
+  /** Modelled stock price at the exit date: 10th, 50th and 90th percentile. */
+  exitPrice: [number, number, number]
   /** Stock move from spot at which the exit value after costs equals the entry cost, or null if it never does. */
   breakevenMove: number | null
   parts: Parts
@@ -109,6 +111,8 @@ const HOLIDAYS = new Set(
 function dayOf(iso: string): number {
   return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / MS_DAY
 }
+
+const Z90 = 1.2815515655446004
 
 const ISO = new Map<number, string>()
 const isoOf = (day: number) => {
@@ -368,6 +372,7 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     p50: quantile(FULL, 0.5, hs, entry, cap),
     p90: quantile(FULL, 0.9, hs, entry, cap),
     breakevenMove,
+    exitPrice: [sBase * Math.exp(-s * Z90), sBase, sBase * Math.exp(s * Z90)],
     get parts() {
       return getParts()
     },
@@ -425,20 +430,18 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const name = (c: Candidate) => `${c.structure} ${c.legs.map((l) => `$${l.strike}`).join("/")}, ${+c.expiry.slice(8)} ${MONTHS[+c.expiry.slice(5, 7) - 1]}`
 const eligible = (c: { best: { liquidity: number; flags: string[] } }) => c.best.liquidity >= 40 && !c.best.flags.includes("assignment risk")
 
-/** The best-ranked candidate that is liquid (40+) with no assignment risk; `fallback` when none is and the top one is returned. */
-export function pickRecommended<C extends { best: { liquidity: number; flags: string[] } }>(ranked: C[]): { pick: C | null; fallback: boolean } {
-  const pick = ranked.find(eligible)
-  return { pick: pick ?? ranked[0] ?? null, fallback: !pick && ranked.length > 0 }
+/** The best-ranked candidate that is liquid (40+) with no assignment risk, or null: a trade that fails either is never recommended. */
+export function pickRecommended<C extends { best: { liquidity: number; flags: string[] } }>(ranked: C[]): C | null {
+  return ranked.find(eligible) ?? null
 }
 
 function recommend(ranked: Candidate[]): { recommended: Candidate | null; reason: string } {
   const top = ranked[0]
   if (!top) return { recommended: null, reason: "" }
-  const { pick, fallback } = pickRecommended(ranked)
-  const recommended = pick!
+  const recommended = pickRecommended(ranked)
+  if (!recommended) return { recommended: null, reason: "No tradable trade: every candidate fails liquidity or carries assignment risk" }
   recommended.recommended = true
   const points = (a: Candidate, b: Candidate) => ((a.best.expectedReturn - b.best.expectedReturn) * 100).toFixed(1)
-  if (fallback) return { recommended, reason: "No trade has liquidity of at least 40 and no assignment risk, so this is the best expected return overall." }
   if (recommended !== top) {
     const why = [top.best.liquidity < 40 && "is thinly traded", top.best.flags.includes("assignment risk") && "has a short leg in the money"].filter(Boolean).join(" and ")
     return { recommended, reason: `Best expected return on capital at risk among liquid trades with no assignment risk. The top-ranked trade (${name(top)}) is ${points(top, recommended)} points higher but ${why}.` }
@@ -447,15 +450,23 @@ function recommend(ranked: Candidate[]): { recommended: Candidate | null; reason
   return { recommended, reason: next ? `Beats the next best (${name(next)}) by ${points(top, next)} points of expected return on capital at risk.` : "The only trade that passes the filters." }
 }
 
+/** Why the engine will not trade a quote, or null when it is usable. */
+export function failedFilter(q: Quote, A: Assumptions = DEFAULTS): string | null {
+  if (!(q.bid > 0)) return "no bid"
+  if (q.ask < q.bid) return "crossed market"
+  if (!(q.iv > 0)) return "no implied volatility"
+  if (q.openInterest < A.minOpenInterest) return `open interest under ${A.minOpenInterest}`
+  if ((q.ask - q.bid) / ((q.bid + q.ask) / 2) > A.maxSpreadPct) return `spread over ${Math.round(A.maxSpreadPct * 100)}% of mid`
+  return null
+}
+
 /** Every expiry x structure x hold for the setup's side, ranked by expected return on capital at risk at each one's best hold. */
 export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assumptions> = {}): SearchResult {
   const A = withDefaults(assumptions)
   const bull = setup.side === "bull"
   const byExpiry = new Map<string, Record<OptType, Quote[]>>()
   for (const q of quotes) {
-    const mid = (q.bid + q.ask) / 2
-    const usable = q.bid > 0 && q.ask >= q.bid && q.iv > 0 && q.openInterest >= A.minOpenInterest && (q.ask - q.bid) / mid <= A.maxSpreadPct
-    if (!usable) continue
+    if (failedFilter(q, A)) continue
     let e = byExpiry.get(q.expiry)
     if (!e) byExpiry.set(q.expiry, (e = { C: [], P: [] }))
     e[q.type].push(q)

@@ -66,26 +66,29 @@ export const daysLabel = (n: number) => `${n} day${n === 1 ? "" : "s"}`
 export type TradeKind = "any" | "option" | "debit" | "credit"
 const TRADE_KINDS: TradeKind[] = ["any", "option", "debit", "credit"]
 
-/** What the live list shows for a setup: its recommended trade, and whether no trade passed the liquidity and assignment filters. */
+/** What the live list shows for a setup: its recommended trade. */
 export type Choice = {
   structure: Structure
   expiry: string
   legs: Leg[]
   best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
-  fallback: boolean
 }
 
+/** "untradable" when there are candidates but every one fails liquidity or carries assignment risk; null when there are none. */
+export type Slot = Choice | "untradable" | null
+
 /** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
-export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Choice | null> | null {
+export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Slot> | null {
   const input = toEngine(row, curveRows)
   if (!input) return null
   const { candidates } = search(input.setup, input.quotes, { hedgeMarket: row.side === "bear" })
   return Object.fromEntries(
     TRADE_KINDS.map((kind) => {
-      const { pick, fallback } = pickRecommended(candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind))
-      if (!pick) return [kind, null]
+      const ranked = candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind)
+      const pick = pickRecommended(ranked)
+      if (!pick) return [kind, ranked.length ? "untradable" : null]
       const { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity } = pick.best
-      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity }, fallback }]
+      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity } }]
     }),
-  ) as Record<TradeKind, Choice | null>
+  ) as Record<TradeKind, Slot>
 }

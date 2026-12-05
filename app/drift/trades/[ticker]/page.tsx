@@ -2,6 +2,8 @@ import Link from "next/link"
 
 import { DriftTabs } from "@/components/drift-tabs"
 import { Info } from "@/components/info"
+import { PrintButton } from "@/components/print-button"
+import { PrintTheme } from "@/components/print-theme"
 import { SetupAnalyst } from "@/components/setup-analyst"
 import { SetupContextChart } from "@/components/setup-context-chart"
 import { readStoredCloses } from "@/lib/closes"
@@ -28,10 +30,12 @@ export default async function DriftSetupPage({ params }: PageProps<"/drift/trade
 
   return (
     <div className="flex flex-col gap-6 px-6 py-6 lg:px-10">
-      <DriftTabs active="setups" />
+      <div className="print:hidden">
+        <DriftTabs active="setups" />
+      </div>
 
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Link href="/drift/trades" className="text-sm text-muted-foreground hover:text-foreground">
+        <Link href="/drift/trades" className="text-sm text-muted-foreground hover:text-foreground print:hidden">
           ← Live setups
         </Link>
         <h2 className="font-heading text-2xl leading-snug">
@@ -52,6 +56,8 @@ export default async function DriftSetupPage({ params }: PageProps<"/drift/trade
             historical averages are not forecasts.
           </Info>
         </span>
+        <PrintButton />
+        <PrintTheme />
       </header>
 
       {setup && candles && study && (

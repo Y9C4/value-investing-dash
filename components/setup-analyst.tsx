@@ -3,21 +3,22 @@
 import { useMemo, useState } from "react"
 import { Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from "recharts"
 
+import { ChainHeatmap } from "@/components/chain-heatmap"
 import { Info } from "@/components/info"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
+import { Segmented } from "@/components/segmented"
+import { SmileTerm } from "@/components/smile-term"
+import { TradePayoff } from "@/components/trade-payoff"
+import { TradePlan } from "@/components/trade-plan"
+import { fmtDate, usd } from "@/components/trade-format"
 import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { daysLabel, legsLabel } from "@/lib/drift-setups"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 import { DEFAULTS, kindOf, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
-
-const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
-const fmtDate = (iso: string) => date.format(new Date(`${iso}T12:00:00Z`))
-const usd = (v: number, digits = 0) =>
-  `${v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 
 const KINDS = [
   { key: "any", text: "Any" },
@@ -103,24 +104,6 @@ const key = (c: Candidate) => `${c.expiry}|${legsLabel(c.legs)}`
 
 type Cell = { cand: Candidate; r: Result }
 
-function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly { key: T; text: string }[]; onChange: (v: T) => void }) {
-  return (
-    <div role="group" aria-label={label} className="inline-flex rounded-md border border-border p-0.5 text-sm">
-      {options.map((o) => (
-        <button
-          key={o.key}
-          type="button"
-          aria-pressed={o.key === value}
-          onClick={() => onChange(o.key)}
-          className={cn("rounded px-2.5 py-0.5", o.key === value ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}
-        >
-          {o.text}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 function Slider({ id, label, info, value, min, max, step, display, disabled, onChange }: { id: string; label: string; info: React.ReactNode; value: number; min: number; max: number; step: number; display: string; disabled?: boolean; onChange: (v: number) => void }) {
   return (
     <div className="flex w-52 flex-col gap-1">
@@ -203,7 +186,7 @@ export function SetupAnalyst({ ticker, setup, quotes }: { ticker: string; setup:
   const chosenCand = picked && list.find((c) => key(c) === picked.id)
   const chosenResult = chosenCand?.curve.find((r) => r.h === picked?.h)
   const recCell: Cell | null = recommended && list.includes(recommended) ? { cand: recommended, r: recommended.best } : null
-  const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : (recCell ?? optimal)
+  const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : (recCell ?? (!recommended && list[0] ? { cand: list[0], r: list[0].best } : optimal))
   const same = (a: Cell, b: Cell | null) => b !== null && key(a.cand) === key(b.cand) && a.r.h === b.r.h
   const isSel = (cell: Cell) => same(cell, sel)
 
@@ -386,7 +369,7 @@ export function SetupAnalyst({ ticker, setup, quotes }: { ticker: string; setup:
               </TableBody>
             </Table>
             {rows.length > TOP && (
-              <button type="button" onClick={() => setShowAll((v) => !v)} className="border-t border-border px-4 py-2 text-left text-sm text-muted-foreground hover:text-foreground">
+              <button type="button" onClick={() => setShowAll((v) => !v)} className="print:hidden border-t border-border px-4 py-2 text-left text-sm text-muted-foreground hover:text-foreground">
                 {showAll ? `Show top ${TOP}` : `Show all ${rows.length}`}
               </button>
             )}
@@ -485,10 +468,11 @@ export function SetupAnalyst({ ticker, setup, quotes }: { ticker: string; setup:
               <PanelHeader>
                 <PanelTitle>Selected trade</PanelTitle>
                 <PanelMeta>
-                  {same(sel, recCell) ? "recommended" : same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : daysLabel(sel.r.h)}
+                  {!recommended ? "not recommended" : same(sel, recCell) ? "recommended" : same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : daysLabel(sel.r.h)}
                 </PanelMeta>
               </PanelHeader>
               <PanelBody className="flex flex-col gap-4">
+                {!recommended && reason && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">{reason}</p>}
                 {recommended && (
                   <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
                     <span className="font-medium">Recommended: {legsLabel(recommended.legs)}, {fmtDate(recommended.expiry)} ({recommended.structure}).</span>{" "}
@@ -543,6 +527,11 @@ export function SetupAnalyst({ ticker, setup, quotes }: { ticker: string; setup:
               </PanelBody>
             </Panel>
           </div>
+
+          <ChainHeatmap quotes={quotes} spot={setup.spot} legs={sel.cand.legs} expiry={sel.cand.expiry} />
+          <SmileTerm quotes={quotes} spot={setup.spot} expiry={sel.cand.expiry} nextReport={setup.nextReport} />
+          <TradePayoff legs={sel.cand.legs} expiry={sel.cand.expiry} r={sel.r} spot={setup.spot} rate={setup.rate} ivShift={ivShift} />
+          <TradePlan ticker={ticker} setup={setup} cand={sel.cand} r={sel.r} ivShift={ivShift} selKey={`${key(sel.cand)}|${sel.r.h}`} />
         </>
       )}
     </div>

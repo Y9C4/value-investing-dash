@@ -48,14 +48,14 @@ export function AppShell({
   const pathname = usePathname()
 
   return (
-    <div className="flex min-h-full flex-col lg:flex-row">
+    <div className="flex min-h-full flex-col lg:flex-row print:block">
       <a
         href="#main-content"
         className="sr-only z-[60] bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
         Skip to content
       </a>
-      <aside className="flex shrink-0 flex-col border-b border-border bg-card lg:h-screen lg:w-60 lg:border-r lg:border-b-0 lg:bg-sidebar">
+      <aside className="flex shrink-0 flex-col print:hidden border-b border-border bg-card lg:h-screen lg:w-60 lg:border-r lg:border-b-0 lg:bg-sidebar">
         <div className="flex items-center justify-between gap-3 px-5 py-3 lg:py-5">
           <Link
             href="/"
@@ -133,11 +133,11 @@ export function AppShell({
 
       {/* `relative` so absolutely positioned descendants (sr-only labels)
           are contained by main's scroll box instead of stretching the page. */}
-      <main id="main-content" tabIndex={-1} className="relative min-w-0 flex-1 outline-none lg:h-screen lg:overflow-y-auto">
+      <main id="main-content" tabIndex={-1} className="relative min-w-0 flex-1 outline-none lg:h-screen lg:overflow-y-auto print:h-auto print:overflow-visible">
         {/* Sticky against the main column's own scroll at lg and up, where the
             as-of state stays beside the numbers it describes. On a phone it
             scrolls away: a pinned strip would cover an eighth of the screen. */}
-        {contextBar && <div className="z-30 bg-card lg:sticky lg:top-0">{contextBar}</div>}
+        {contextBar && <div className="z-30 bg-card lg:sticky lg:top-0 print:hidden">{contextBar}</div>}
         {children}
       </main>
     </div>

@@ -340,3 +340,30 @@
     scroll-behavior: auto !important;
   }
 }
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+  * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  [data-slot="panel"],
+  figure {
+    break-inside: avoid;
+  }
+  [data-slot="panel"] [class*="overflow-x-auto"] {
+    overflow: visible;
+  }
+  [aria-label^="About "] {
+    display: none;
+  }
+  [data-slot="table"] {
+    font-size: 8px;
+  }
+  [data-slot="table"] :is(td, th) {
+    white-space: normal;
+    padding-inline: 2px;
+  }
+}
