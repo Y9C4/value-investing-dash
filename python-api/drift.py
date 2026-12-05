@@ -19,6 +19,7 @@ import psycopg
 import requests
 import yfinance as yf
 from pandas.tseries.holiday import USFederalHolidayCalendar
+from psycopg.rows import dict_row
 from scipy.optimize import brentq
 from scipy.stats import norm, spearmanr
 
@@ -335,13 +336,13 @@ def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date 
 def _insert_journal(cur, source: str, t: dict) -> int:
     cur.execute(
         "insert into drift.journal (source, ticker, report_date, side, structure, expiry, legs, contracts, opened_on,"
-        " entry_spot, planned_exit, expected_return, expected, entry_greeks, notes)"
-        " values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)"
+        " entry_spot, planned_exit, expected_return, expected, entry_greeks, notes, anomaly)"
+        " values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)"
         " on conflict do nothing",
         (source, t["ticker"], t["report_date"], t["side"], t["structure"], t["expiry"], json.dumps(t["legs"]),
          t.get("contracts", 1), t["opened_on"], t["entry_spot"], t.get("planned_exit"), t.get("expected_return"),
          json.dumps(t["expected"]) if t.get("expected") else None,
-         json.dumps(t["entry_greeks"]) if t.get("entry_greeks") else None, t.get("notes")),
+         json.dumps(t["entry_greeks"]) if t.get("entry_greeks") else None, t.get("notes"), t.get("anomaly", "earnings-drift")),
     )
     return cur.rowcount
 
@@ -379,6 +380,27 @@ def journal_add(conn: psycopg.Connection, trade: dict) -> bool:
         added = bool(_insert_journal(cur, "manual", trade))
     conn.commit()
     return added
+
+
+JOURNAL_COLUMNS = (
+    "id, source, ticker, report_date, side, structure, expiry, legs, contracts, opened_on, entry_spot, planned_exit,"
+    " expected_return, expected, entry_greeks, status, closed_on, exit_spot, exit_legs, realized_pnl, close_reason, notes,"
+    " anomaly"
+)
+
+
+def journal_rows(conn: psycopg.Connection, source: str) -> list[dict]:
+    """The journal rows of one source, newest first, in the columns of the public view."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(f"select {JOURNAL_COLUMNS} from drift.journal where source = %s order by opened_on desc, id desc", (source,))
+        return cur.fetchall()
+
+
+def journal_marks_of(conn: psycopg.Connection, journal_id: int) -> list[dict]:
+    """One row's daily marks, oldest first."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("select journal_id, date, spot, legs, value from drift.journal_marks where journal_id = %s order by date", (journal_id,))
+        return cur.fetchall()
 
 
 def _pct(x) -> str:

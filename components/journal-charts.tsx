@@ -3,6 +3,7 @@
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, ReferenceLine, Scatter, ScatterChart, XAxis, YAxis } from "recharts"
 
 import { usd } from "@/components/trade-format"
+import { niceTicks } from "@/components/trade-payoff"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { formatSignedPct } from "@/lib/format"
 import type { PayoffPoint } from "@/lib/journal-greeks"
@@ -101,6 +102,9 @@ export function MarksChart({ marks, cost }: { marks: { date: string; value: numb
 /** Position P&L by stock price at expiry, and today when there is a mark; vertical line at spot. */
 export function JournalPayoff({ points, spot, entry }: { points: PayoffPoint[]; spot: number; entry: number }) {
   const hasNow = points.some((p) => p.now !== null)
+  const ys = points.flatMap((p) => (p.now === null ? [p.atExpiry] : [p.atExpiry, p.now]))
+  const pad = 0.1 * (Math.max(0, ...ys) - Math.min(0, ...ys))
+  const ticks = niceTicks(Math.min(0, ...ys) - pad, Math.max(0, ...ys) + pad)
   const config: ChartConfig = { atExpiry: { label: "At expiry", color: "var(--color-foreground)" }, now: { label: "Latest mark", color: "var(--cat-3)" } }
   return (
     <>
@@ -109,7 +113,7 @@ export function JournalPayoff({ points, spot, entry }: { points: PayoffPoint[]; 
           <CartesianGrid vertical={false} stroke="var(--color-grid)" />
           <ReferenceLine y={0} stroke="var(--color-axis)" />
           <XAxis dataKey="price" type="number" domain={["dataMin", "dataMax"]} tickLine={false} axisLine={false} tickMargin={6} tickCount={7} tickFormatter={(v: number) => usd(v)} label={{ value: "Stock price", position: "insideBottom", offset: -8, ...axisLabel }} height={44} />
-          <YAxis tickLine={false} axisLine={false} width={64} tickFormatter={(v: number) => usd(v)} />
+          <YAxis tickLine={false} axisLine={false} width={64} ticks={ticks} domain={[ticks[0], ticks[ticks.length - 1]]} tickFormatter={(v: number) => usd(v)} />
           <ReferenceLine x={entry} stroke="var(--color-muted-foreground)" strokeDasharray="2 3" label={{ value: "Entry", position: "insideTopLeft", ...axisLabel }} />
           <ReferenceLine x={spot} stroke="var(--color-foreground)" strokeDasharray="4 3" label={{ value: "Spot", position: "top", fill: "var(--color-foreground)", fontSize: 11 }} />
           <ChartTooltip

@@ -234,3 +234,31 @@ def test_the_pipeline_labels_each_journal_failure_separately(monkeypatch):
     monkeypatch.setattr(pipeline.drift, "journal_open", boom)
     out = pipeline._refresh_warehouse()
     assert out["errors"] == ["drift journal mark: RuntimeError", "drift journal open: RuntimeError"]
+
+
+def test_reading_the_journal_needs_the_backfill_token(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import config
+    import dw
+    import main
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(config, "BACKFILL_TOKEN", "s3cret")
+    monkeypatch.setattr(dw, "connect", Conn)
+    monkeypatch.setattr(drift, "journal_rows", lambda conn, source: [{"source": source}])
+    monkeypatch.setattr(drift, "journal_marks_of", lambda conn, jid: [])
+    client = TestClient(main.app)
+    for path in ("/drift/journal?source=manual", "/drift/journal/1/marks"):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers={"X-Backfill-Token": "wrong"}).status_code == 401
+        assert client.get(path, headers={"X-Backfill-Token": "s3cret"}).status_code == 200
+    assert client.get("/drift/journal?source=manual", headers={"X-Backfill-Token": "s3cret"}).json() == [{"source": "manual"}]
+    monkeypatch.setattr(config, "BACKFILL_TOKEN", None)
+    assert client.get("/drift/journal").status_code == 503

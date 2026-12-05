@@ -1,8 +1,20 @@
 import { revalidateTag } from "next/cache"
 
 import { parseManualTrade } from "@/lib/drift-journal"
+import { serviceGet } from "@/lib/journal-service"
 import { isDataPageEnabled, MARKET_DATA_API_URL } from "@/lib/market-data-service"
 import { VALUATIONS_CACHE_TAG } from "@/lib/universe"
+
+/** Manual rows (default) or one row's marks (`?marks=id`) from the service; local only, since they are real fills. */
+export async function GET(request: Request) {
+  if (!isDataPageEnabled()) return new Response(null, { status: 404 })
+
+  const marks = new URL(request.url).searchParams.get("marks")
+  if (marks !== null && !/^\d+$/.test(marks)) return Response.json({ detail: "marks must be a journal id." }, { status: 400 })
+  const upstream = await serviceGet(marks === null ? "/drift/journal?source=manual" : `/drift/journal/${marks}/marks`)
+  if (!upstream) return Response.json({ detail: "The data service is unavailable right now. Try again shortly." }, { status: 502 })
+  return Response.json(await upstream.json().catch(() => ({ detail: `Market data service returned ${upstream.status}` })), { status: upstream.status })
+}
 
 /** Log a trade you actually made; local only, like the backfill routes. */
 export async function POST(request: Request) {

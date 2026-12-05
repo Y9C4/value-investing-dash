@@ -16,7 +16,7 @@ const base: DriftJournalRow = {
   legs: [{ type: "C", strike: 100, qty: 1, entry_price: price("C", 100, 100, 0.3, 90), entry_iv: 0.3 }],
   contracts: 1, opened_on: "2026-12-05", entry_spot: 100, planned_exit: "2027-01-04", expected_return: 0.1,
   expected: { parts: { carry: 0, cash: 0, market: 0, drift: 0, costs: 0 }, greekParts: { delta: 3, gamma: 0.2, theta: -1, vega: 0, residual: 0 }, probProfit: 0.5, p10: -1, p50: 0, p90: 1 },
-  entry_greeks: null, status: "open", closed_on: null, exit_spot: null, exit_legs: null, realized_pnl: null, close_reason: null, notes: null,
+  entry_greeks: null, status: "open", closed_on: null, exit_spot: null, exit_legs: null, realized_pnl: null, close_reason: null, notes: null, anomaly: "earnings-drift",
 }
 const mark = (date: string, spot: number, legs: { mid: number; iv: number }[], value: number): DriftJournalMark => ({
   journal_id: 1, date, spot, legs: legs.map((l) => ({ bid: l.mid, ask: l.mid, ...l })), value,

@@ -1,3 +1,8 @@
+import { cache } from "react"
+
+import { mergeJournal } from "@/lib/journal-merge"
+import { serviceRows } from "@/lib/journal-service"
+import { isDataPageEnabled } from "@/lib/market-data-service"
 import { selectRows } from "@/lib/supabase"
 import { REVALIDATE_SECONDS, VALUATIONS_CACHE_TAG } from "@/lib/universe"
 
@@ -165,6 +170,7 @@ export type DriftJournalRow = {
   realized_pnl: number | null
   close_reason: string | null
   notes: string | null
+  anomaly: string
 }
 
 /** `value` is the net mid per share: long legs minus short legs. */
@@ -172,19 +178,33 @@ export type DriftJournalMark = { journal_id: number; date: string; spot: number 
 
 export type DriftCalibrationRow = { metric: "rv_iv_ratio" | "iv_change"; bucket: string; n: number; median: number | null; mean: number | null }
 
+// Manual rows are real fills: they never sit in the public view, only behind the local service when the data-page flag is on.
+const manualRows = cache(() => serviceRows<DriftJournalRow>("/drift/journal?source=manual"))
+
 /** Newest first; empty when Supabase is unconfigured or the view is missing. */
 export async function loadJournal(): Promise<DriftJournalRow[]> {
-  return (await selectRows<DriftJournalRow>("drift_journal", "select=*&order=opened_on.desc,id.desc", next)) ?? []
+  const [paper, manual] = await Promise.all([
+    selectRows<DriftJournalRow>("drift_journal", "select=*&order=opened_on.desc,id.desc", next),
+    manualRows(),
+  ])
+  return mergeJournal(paper ?? [], manual, isDataPageEnabled())
 }
 
 export async function loadJournalRow(id: number): Promise<DriftJournalRow | null> {
-  return (await selectRows<DriftJournalRow>("drift_journal", `select=*&id=eq.${id}&limit=1`, next))?.[0] ?? null
+  const paper = (await selectRows<DriftJournalRow>("drift_journal", `select=*&id=eq.${id}&limit=1`, next))?.[0]
+  return paper ?? (await manualRows()).find((r) => r.id === id) ?? null
 }
+
+const byMark = (a: DriftJournalMark, b: DriftJournalMark) => a.journal_id - b.journal_id || a.date.localeCompare(b.date)
 
 /** Marks oldest first, for one row or (no id) every row. */
 export async function loadJournalMarks(id?: number): Promise<DriftJournalMark[]> {
   const filter = id === undefined ? "" : `&journal_id=eq.${id}`
-  return (await selectRows<DriftJournalMark>("drift_journal_marks", `select=*&order=journal_id,date${filter}`, next)) ?? []
+  const paper = (await selectRows<DriftJournalMark>("drift_journal_marks", `select=*&order=journal_id,date${filter}`, next)) ?? []
+  if (id !== undefined && paper.length) return paper
+  const ids = id === undefined ? (await manualRows()).map((r) => r.id) : [id]
+  const manual = (await Promise.all(ids.map((i) => serviceRows<DriftJournalMark>(`/drift/journal/${i}/marks`)))).flat()
+  return [...paper, ...manual].sort(byMark)
 }
 
 export async function loadCalibration(): Promise<DriftCalibrationRow[]> {

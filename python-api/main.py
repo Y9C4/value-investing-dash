@@ -194,6 +194,7 @@ class JournalTrade(BaseModel):
     entry_spot: float = Field(gt=0)
     planned_exit: date | None = None
     notes: str | None = Field(default=None, max_length=1000)
+    anomaly: Literal["earnings-drift"] = "earnings-drift"
 
 
 @app.post("/drift/journal", dependencies=[Depends(require_backfill_token)])
@@ -203,6 +204,19 @@ def post_drift_journal(trade: JournalTrade):
         if not drift.journal_add(conn, trade.model_dump()):
             raise HTTPException(status_code=409, detail="That trade is already logged.")
     return {"ok": True}
+
+
+@app.get("/drift/journal", dependencies=[Depends(require_backfill_token)])
+def get_drift_journal(source: Literal["paper", "manual"] = "manual"):
+    """Journal rows of one source. Manual rows are real fills and are served only behind the token."""
+    with dw.connect() as conn:
+        return drift.journal_rows(conn, source)
+
+
+@app.get("/drift/journal/{journal_id}/marks", dependencies=[Depends(require_backfill_token)])
+def get_drift_journal_marks(journal_id: int):
+    with dw.connect() as conn:
+        return drift.journal_marks_of(conn, journal_id)
 
 
 @app.post("/efficient-frontier", dependencies=[Depends(require_margin_origin)])

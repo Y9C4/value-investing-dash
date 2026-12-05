@@ -18,7 +18,7 @@ const tag = { fill: "var(--color-foreground)", fontSize: 11 }
 const halo = { stroke: "var(--card)", strokeWidth: 3, paintOrder: "stroke" } as const
 
 /** Round-dollar ticks (1, 2 or 5 times a power of ten) covering [lo, hi]; the ends are ticks, so 0 is one when lo < 0 < hi. */
-function niceTicks(lo: number, hi: number): number[] {
+export function niceTicks(lo: number, hi: number): number[] {
   const raw = (hi - lo) / 5
   const pow = 10 ** Math.floor(Math.log10(raw))
   const step = pow * ([1, 2, 5, 10].find((m) => m * pow >= raw) ?? 10)

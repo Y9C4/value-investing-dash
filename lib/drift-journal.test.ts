@@ -12,7 +12,7 @@ const good = {
 
 test("a well-formed trade passes with defaults filled in", () => {
   const out = parseManualTrade(good)
-  assert.ok("trade" in out && out.trade.contracts === 1 && out.trade.planned_exit === null)
+  assert.ok("trade" in out && out.trade.contracts === 1 && out.trade.planned_exit === null && out.trade.anomaly === "earnings-drift")
 })
 
 test("bad input is named, not forwarded", () => {
@@ -24,5 +24,6 @@ test("bad input is named, not forwarded", () => {
   assert.ok(bad({ contracts: 1.5 }))
   assert.ok(bad({ opened_on: "yesterday" }))
   assert.ok(bad({ ticker: "aapl" }))
+  assert.ok(bad({ anomaly: "momentum" }))
   assert.ok("error" in parseManualTrade("x"))
 })
