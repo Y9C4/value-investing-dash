@@ -1,5 +1,8 @@
+import { revalidateTag } from "next/cache"
+
 import { parseManualTrade } from "@/lib/drift-journal"
 import { isDataPageEnabled, MARKET_DATA_API_URL } from "@/lib/market-data-service"
+import { VALUATIONS_CACHE_TAG } from "@/lib/universe"
 
 /** Log a trade you actually made; local only, like the backfill routes. */
 export async function POST(request: Request) {
@@ -21,6 +24,9 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ detail: "The data service is unavailable right now. Try again shortly." }, { status: 502 })
   }
+
+  // Without this the new row waits out the hour-long read cache.
+  if (upstream.ok) revalidateTag(VALUATIONS_CACHE_TAG, { expire: 0 })
 
   const raw = await upstream.text()
   try {
