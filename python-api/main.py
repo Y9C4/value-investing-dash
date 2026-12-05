@@ -21,13 +21,18 @@ import logging
 import secrets
 import threading
 from contextlib import asynccontextmanager
+from datetime import date
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 import config
+import drift
+import dw
 import frontier
 import market
 import membership
@@ -167,6 +172,37 @@ def post_backfill_fundamentals():
 def post_backfill_refresh():
     """Rebuild the warehouse from what is loaded. Run after any stage above."""
     return pipeline.refresh()
+
+
+class JournalLeg(BaseModel):
+    type: Literal["C", "P"]
+    strike: float = Field(gt=0)
+    qty: Literal[1, -1]
+    entry_price: float = Field(gt=0)
+    entry_iv: float | None = Field(default=None, gt=0)
+
+
+class JournalTrade(BaseModel):
+    ticker: str = Field(pattern=r"^[A-Z0-9.\-]{1,10}$")
+    report_date: date
+    side: Literal["bull", "bear"]
+    structure: Literal["call", "bull call spread", "bull put spread", "put", "bear put spread", "bear call spread"]
+    expiry: date
+    legs: list[JournalLeg] = Field(min_length=1, max_length=2)
+    contracts: int = Field(default=1, ge=1)
+    opened_on: date
+    entry_spot: float = Field(gt=0)
+    planned_exit: date | None = None
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+@app.post("/drift/journal", dependencies=[Depends(require_backfill_token)])
+def post_drift_journal(trade: JournalTrade):
+    """Log a trade you actually made, with its fill prices, so it is marked to market with the paper ones."""
+    with dw.connect() as conn:
+        if not drift.journal_add(conn, trade.model_dump()):
+            raise HTTPException(status_code=409, detail="That trade is already logged.")
+    return {"ok": True}
 
 
 @app.post("/efficient-frontier", dependencies=[Depends(require_margin_origin)])

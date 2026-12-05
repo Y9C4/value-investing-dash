@@ -15,6 +15,7 @@ valuations stage did in Python after a minute of bulk reads.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Callable
 
@@ -67,20 +68,27 @@ def fundamentals() -> dict:
 
 def _refresh_warehouse() -> dict:
     started = time.monotonic()
-    drift_error = setups_error = None
+    errors: list[str] = []
     with dw.connect() as conn:
         summary = dw.refresh(conn)
-        # Isolated: a drift failure must not lose the committed warehouse refresh or the frontier.
-        try:
-            summary["drift"] = drift.refresh(conn)
-        except Exception as exc:  # noqa: BLE001 - recorded as a partial run
-            log.exception("drift refresh raised")
-            drift_error = f"drift: {type(exc).__name__}"
-        try:
-            summary["drift_setups"] = drift.snapshot_setups(conn)
-        except Exception as exc:  # noqa: BLE001 - recorded as a partial run
-            log.exception("drift setups raised")
-            setups_error = f"drift setups: {type(exc).__name__}"
+
+        def isolated(key: str, label: str, run: Callable[[], dict]) -> None:
+            # A drift failure must not lose the committed warehouse refresh or the frontier.
+            try:
+                summary[key] = run()
+            except Exception as exc:  # noqa: BLE001 - recorded as a partial run
+                log.exception("%s raised", label)
+                errors.append(f"{label}: {type(exc).__name__}")
+                conn.rollback()
+
+        isolated("drift", "drift", lambda: drift.refresh(conn))
+        isolated("drift_setups", "drift setups", lambda: drift.snapshot_setups(conn))
+        isolated("journal_mark", "drift journal mark", lambda: drift.journal_mark(conn))
+        site = os.environ.get("DRIFT_SITE_URL")
+        if site:
+            isolated("journal_open", "drift journal open", lambda: drift.journal_open(conn, site))
+        else:
+            summary["journal_open"] = {"skipped": "DRIFT_SITE_URL is not set"}
     stocks = summary.get("stocks") or 0
     return {
         **summary,
@@ -90,7 +98,7 @@ def _refresh_warehouse() -> dict:
         "rows_fetched": 0,
         "rows_upserted": stocks,
         "duration_seconds": round(time.monotonic() - started, 1),
-        "errors": [e for e in (drift_error, setups_error) if e],
+        "errors": errors,
     }
 
 

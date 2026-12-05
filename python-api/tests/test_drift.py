@@ -77,10 +77,14 @@ def test_check_flags_each_failure(key, rows, expected):
 
 def _stub_pipeline(monkeypatch, drift_refresh):
     conn = FakeConn({})
+    conn.rollback = lambda: None
     monkeypatch.setattr(pipeline.dw, "connect", lambda: conn)
     monkeypatch.setattr(pipeline.dw, "refresh", lambda c: {"stocks": 7})
     monkeypatch.setattr(pipeline.drift, "refresh", drift_refresh)
     monkeypatch.setattr(pipeline.drift, "snapshot_setups", lambda c: {"written": 0})
+    monkeypatch.setattr(pipeline.drift, "journal_mark", lambda c: {"marked": 0})
+    monkeypatch.setattr(pipeline.drift, "journal_open", lambda c, url: {"inserted": 0})
+    monkeypatch.delenv("DRIFT_SITE_URL", raising=False)
     monkeypatch.setattr(jobs, "record", lambda job, res: None)
 
 
@@ -154,6 +158,7 @@ class WriteConn(FakeConn):
     def __init__(self, answers):
         super().__init__(answers)
         self.inserted = []
+        self.iv_rows = []
         self.rollbacks = 0
 
     def execute(self, query, params=None):
@@ -161,7 +166,10 @@ class WriteConn(FakeConn):
         self.rows = next((v for k, v in self.answers.items() if k in query), [])
 
     def executemany(self, query, rows):
-        self.query, self.inserted = query, list(rows)
+        if "drift.iv_history" in query:
+            self.iv_rows = list(rows)
+        else:
+            self.query, self.inserted = query, list(rows)
 
     def rollback(self):
         self.rollbacks += 1
