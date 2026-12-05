@@ -3,9 +3,14 @@ import Link from "next/link"
 import { DriftTabs } from "@/components/drift-tabs"
 import { Info } from "@/components/info"
 import { SetupAnalyst } from "@/components/setup-analyst"
+import { SetupContextChart } from "@/components/setup-context-chart"
+import { readStoredCloses } from "@/lib/closes"
 import { loadDriftSetups, loadDriftStudy } from "@/lib/drift"
+import { pooledPath } from "@/lib/drift-paths"
 import { toEngine } from "@/lib/drift-setups"
 import { formatSignedPct } from "@/lib/format"
+
+const TIMING_LABEL = { bmo: "before the open", amc: "after the close", during: "during the session" } as const
 
 const symbolOf = (ticker: string) => decodeURIComponent(ticker).toUpperCase()
 
@@ -18,6 +23,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/drift/trade
   const symbol = symbolOf((await params).ticker)
   const [setups, study] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy()])
   const setup = setups[0]
+  const candles = setup ? await readStoredCloses(symbol) : null
   const input = setup && study ? toEngine(setup, study.curve) : null
 
   return (
@@ -36,6 +42,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/drift/trade
             {setup.side === "bull" ? "Bullish" : "Bearish"} · D{setup.decile} · day {setup.days_elapsed} of 60
             {setup.spot !== null && ` · $${setup.spot.toFixed(2)}`}
             {setup.drift_to_date !== null && ` · drift so far ${formatSignedPct(setup.drift_to_date, 1)}`}
+            {setup.timing && setup.timing !== "unknown" && ` · reported ${TIMING_LABEL[setup.timing]}`}
           </span>
         )}
         <span className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
@@ -46,6 +53,16 @@ export default async function DriftSetupPage({ params }: PageProps<"/drift/trade
           </Info>
         </span>
       </header>
+
+      {setup && candles && study && (
+        <SetupContextChart
+          candles={candles}
+          reportDate={setup.report_date}
+          daysElapsed={setup.days_elapsed}
+          side={setup.side}
+          expected={pooledPath(study.curve, setup.side === "bull" ? [9, 10] : [1, 2]).filter((p) => p.day >= 0)}
+        />
+      )}
 
       {input ? (
         <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} />

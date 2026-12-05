@@ -49,6 +49,9 @@ export type DriftSetup = {
   chain: ChainTuple[] | null
   note: string | null
   fetched_at: string
+  /** Null until the migration adding report timing is applied, or when Yahoo has no time for the report. */
+  announced_at?: string | null
+  timing?: "bmo" | "amc" | "during" | "unknown" | null
 }
 
 /** A fifth's mean return against the average reporting stock in the same quarter, `horizon` days after day +1. */
@@ -60,6 +63,17 @@ export type DriftSide = {
   share_above: number
   quarters: number
   events: number
+}
+
+/** One cell of the double-surprise grid: `sue_q` is the earnings-trend quintile, `sueaf_q` the analyst-surprise quintile (1 lowest). */
+export type DriftDoubleCell = {
+  sue_q: number
+  sueaf_q: number
+  events: number
+  vs_index: number
+  vs_average: number
+  t_stat: number | null
+  quarters: number
 }
 
 /** The columns the "who is drifting now" chart needs from `drift_latest`. */
@@ -82,6 +96,11 @@ export async function loadDriftStudy(): Promise<{
     selectRows<DriftSide>("drift_sides", "select=*&order=side,horizon", next),
   ])
   return curve?.length && spread?.length ? { curve, spread, sides: sides ?? [] } : null
+}
+
+/** Empty when Supabase is unconfigured or the `drift_double` view is missing or empty. */
+export async function loadDriftDouble(): Promise<DriftDoubleCell[]> {
+  return (await selectRows<DriftDoubleCell>("drift_double", "select=*&order=sue_q,sueaf_q", next)) ?? []
 }
 
 export async function loadLatestDrift(ticker: string): Promise<LatestDrift | null> {

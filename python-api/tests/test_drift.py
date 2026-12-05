@@ -127,6 +127,15 @@ class FakeTicker:
             raise ConnectionError("yahoo down")
         return self.expiries
 
+    def get_earnings_dates(self, limit=12):
+        if self.ticker == "NOTIMING":
+            raise ConnectionError("yahoo down")
+        stamps = {"AMC": "16:05", "CLOSE": "16:00", "OPEN": "09:30", "DURING": "12:00", "GAP": "09:00"}
+        at = pd.Timestamp(f"2026-11-01 {stamps.get(self.ticker, '08:00')}", tz="America/New_York")
+        if self.ticker == "OTHERDAY":
+            at += pd.Timedelta(days=3)
+        return pd.DataFrame({"EPS Estimate": [1.0]}, index=pd.DatetimeIndex([at], name="Earnings Date"))
+
     def option_chain(self, expiry):
         self.fetched.append(expiry)
         if self.ticker == "BAD":
@@ -179,30 +188,28 @@ def test_only_expiries_from_a_week_after_entry_to_sixty_days_past_the_next_repor
     assert tickers["GOOD"].fetched == ["2026-12-24", "2027-03-19"]
 
 
-def test_a_bull_setup_keeps_calls_near_the_money_with_a_bid_as_tuples():
+def test_a_setup_keeps_calls_and_puts_near_the_money_with_a_bid_as_tuples():
     out, conn, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 10, 0.03, 20, 0.05)])
     row = rows["GOOD"]
     chain = json.loads(row["chain"])
     # the 130 strike is outside 75%-125% of 100 and the 110 strike has no bid
-    assert [q[2] for q in chain] == [100.0, 120.0, 100.0, 120.0]
-    assert {q[1] for q in chain} == {"C"}
+    assert [(q[1], q[2]) for q in chain] == [("C", 100.0), ("C", 120.0), ("P", 80.0), ("P", 100.0)] * 2
     assert chain[0] == ["2026-12-24", "C", 100.0, 4.0, 4.1, 0.3, 500, 10]
     assert chain[1][6:] == [None, None]
     assert (row["side"], row["decile"], row["rate"], row["next_report"]) == ("bull", 10, 0.04, date(2027, 2, 10))
     assert row["entry_date"] == date(2026, 12, 7) and row["spot"] == 100.0 and row["note"] is None
     assert row["spot_at"] == datetime.fromtimestamp(1796000000, tz=timezone.utc)
     assert out["candidates"] == out["written"] == out["with_chain"] == 1
-    assert (out["quotes"], out["errors"]) == (4, 0)
+    assert (out["quotes"], out["errors"]) == (8, 0)
     assert conn.commits == 1 and "delete from drift.setups" in conn.queries
     assert any("decile in (1, 2, 9, 10)" in q and "days_elapsed < 60" in q for q in conn.queries)
 
 
-def test_a_bear_setup_keeps_puts_only_and_drops_strikes_outside_the_band():
+def test_a_bear_setup_also_keeps_both_types_and_drops_strikes_outside_the_band():
     _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 1, -0.03, 20, -0.05)])
     chain = json.loads(rows["GOOD"]["chain"])
     assert rows["GOOD"]["side"] == "bear"
-    assert [q[2] for q in chain if q[0] == "2026-12-24"] == [80.0, 100.0]
-    assert {q[1] for q in chain} == {"P"}
+    assert [(q[1], q[2]) for q in chain if q[0] == "2026-12-24"] == [("C", 100.0), ("C", 120.0), ("P", 80.0), ("P", 100.0)]
 
 
 def test_a_failing_ticker_does_not_abort_the_run():
@@ -230,4 +237,22 @@ def test_more_than_three_failed_expiries_are_noted_but_the_rest_are_kept():
             return super().option_chain(expiry)
 
     _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Flaky)
-    assert rows["GOOD"]["note"] == "4 of 5 expiries failed" and len(json.loads(rows["GOOD"]["chain"])) == 2
+    assert rows["GOOD"]["note"] == "4 of 5 expiries failed" and len(json.loads(rows["GOOD"]["chain"])) == 4
+
+
+@pytest.mark.parametrize("ticker, timing", [
+    ("GOOD", "bmo"), ("GAP", "bmo"), ("AMC", "amc"), ("CLOSE", "amc"), ("OPEN", "during"), ("DURING", "during"),
+    ("OTHERDAY", "unknown"), ("NOTIMING", "unknown"),
+])
+def test_report_timing_is_classified_in_new_york_time_and_never_fails_the_setup(ticker, timing):
+    _, _, _, rows = _snapshot([(ticker, date(2026, 11, 1), 9, 0.02, 20, 0.04)])
+    assert rows[ticker]["timing"] == timing and rows[ticker]["chain"] is not None
+    assert (rows[ticker]["announced_at"] is None) == (timing == "unknown")
+
+
+def test_a_ticker_without_an_earnings_dates_method_is_unknown():
+    class Bare(FakeTicker):
+        get_earnings_dates = None
+
+    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Bare)
+    assert rows["GOOD"]["timing"] == "unknown"

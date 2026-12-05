@@ -10,6 +10,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as time_of_day
 
 import numpy as np
 import pandas as pd
@@ -23,6 +24,8 @@ import dw
 SETUP_WORKERS = 4
 MAX_EXPIRY_FAILURES = 3
 STRIKE_BAND = 0.25
+NEW_YORK = "America/New_York"
+MARKET_OPEN, MARKET_CLOSE = time_of_day(9, 30), time_of_day(16, 0)
 DEFAULT_RATE = 0.04
 # shortcut: US federal holidays miss Good Friday and count Columbus/Veterans Day closed; use an exchange calendar if dates must be exact.
 _HOLIDAYS = USFederalHolidayCalendar().holidays("2024-01-01", "2035-12-31").values.astype("datetime64[D]")
@@ -96,13 +99,28 @@ def _quotes(frame: pd.DataFrame, expiry: str, kind: str, spot: float) -> list[li
     return out
 
 
+def _timing(tk, report_date: date) -> tuple[datetime | None, str]:
+    """When Yahoo says the report came out and whether that was before the open, after the close or in between."""
+    try:
+        for ts in tk.get_earnings_dates(limit=8).index:
+            local = ts.tz_convert(NEW_YORK)
+            if local.date() == report_date:
+                t = local.time()
+                return ts.to_pydatetime(), "bmo" if t < MARKET_OPEN else "amc" if t >= MARKET_CLOSE else "during"
+    except Exception:  # noqa: BLE001 - timing is decoration; a Yahoo failure must not fail the setup
+        pass
+    return None, "unknown"
+
+
 def build_setup(cand: dict, last_session: date, rate: float, client) -> tuple[dict, int]:
     """A drift.setups row for one candidate and how many Yahoo fetches failed."""
     tk = client(cand["ticker"])
     next_report, estimated = _next_report(tk, last_session, cand["report_date"])
     entry = add_sessions(last_session, 1)
     bull = cand["decile"] >= 9
+    announced_at, timing = _timing(tk, cand["report_date"])
     row = cand | {
+        "announced_at": announced_at, "timing": timing,
         "side": "bull" if bull else "bear", "entry_date": entry, "next_report": next_report,
         "next_report_estimated": estimated, "rate": rate, "spot": None, "spot_at": None, "chain": None, "note": None,
     }
@@ -122,7 +140,7 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> tuple[di
             if row["spot"] is None:
                 row["spot"] = float(chain.underlying["regularMarketPrice"])
                 row["spot_at"] = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
-            quotes += _quotes(chain.calls if bull else chain.puts, expiry, "C" if bull else "P", row["spot"])
+            quotes += _quotes(chain.calls, expiry, "C", row["spot"]) + _quotes(chain.puts, expiry, "P", row["spot"])
         except Exception:  # noqa: BLE001 - one bad expiry should not lose the others
             failed += 1
     if failed > MAX_EXPIRY_FAILURES or (failed and not quotes):
@@ -135,7 +153,7 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> tuple[di
 
 SETUP_COLUMNS = (
     "ticker", "report_date", "decile", "side", "surprise", "days_elapsed", "drift_to_date", "entry_date",
-    "next_report", "next_report_estimated", "spot", "spot_at", "rate", "chain", "note",
+    "next_report", "next_report_estimated", "spot", "spot_at", "rate", "chain", "note", "announced_at", "timing",
 )
 
 

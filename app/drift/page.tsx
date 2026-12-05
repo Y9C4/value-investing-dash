@@ -11,7 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { loadDriftStudy } from "@/lib/drift"
+import { loadDriftDouble, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 
@@ -32,8 +32,11 @@ const HORIZONS = [
 
 const SIDE_HORIZONS = [5, 20, 60] as const
 
+const QUINTILES = [1, 2, 3, 4, 5] as const
+const quintileLabel = (q: number) => (q === 1 ? "1 (lowest)" : q === 5 ? "5 (highest)" : String(q))
+
 export default async function DriftPage() {
-  const study = await loadDriftStudy()
+  const [study, double] = await Promise.all([loadDriftStudy(), loadDriftDouble()])
   const byHorizon = (h: number) => study?.spread.find((s) => s.horizon === h)
   const reaction = byHorizon(1)
   const d20 = byHorizon(20)
@@ -204,6 +207,64 @@ export default async function DriftPage() {
           </div>
         </Panel>
       )}
+
+      {double.length > 0 && (() => {
+        const cell = (trend: number, analyst: number) => double.find((c) => c.sue_q === trend && c.sueaf_q === analyst)
+        const scale = Math.max(...double.map((c) => Math.abs(c.vs_average)))
+        return (
+          <Panel>
+            <PanelHeader>
+              <PanelTitle>
+                Two surprises, one signal
+                <Info title="Two surprises, one signal" side="bottom">
+                  Our version of Livnat &amp; Mendenhall (2006) Table 8. Each report is ranked twice, by the analyst
+                  surprise and by how far earnings rose on the same quarter a year earlier (scaled by price), both into
+                  quintiles on the previous quarter&rsquo;s breakpoints. Cells show drift to day 60 against the average
+                  stock reporting that quarter. Their own figures were &minus;3.5% for low on both and +3.4% for high on
+                  both.
+                </Info>
+              </PanelTitle>
+              <PanelMeta>drift to day 60 vs the average stock · * t of 2 or more · ** t of 3 or more</PanelMeta>
+            </PanelHeader>
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Earnings trend ↓ · analyst surprise →</TableHead>
+                    {QUINTILES.map((q) => (
+                      <TableHead key={q} className="text-right">{quintileLabel(q)}</TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {[...QUINTILES].reverse().map((trend) => (
+                    <TableRow key={trend} className="hover:bg-transparent">
+                      <TableCell className="whitespace-nowrap font-medium">{quintileLabel(trend)}</TableCell>
+                      {QUINTILES.map((analyst) => {
+                        const c = cell(trend, analyst)
+                        if (!c) return <TableCell key={analyst} className="text-right font-figure text-muted-foreground">{DASH}</TableCell>
+                        const strength = Math.round(10 + 70 * Math.min(Math.abs(c.vs_average) / scale, 1))
+                        const t = c.t_stat === null ? "n/a" : c.t_stat.toFixed(2)
+                        return (
+                          <TableCell
+                            key={analyst}
+                            className="text-right font-figure"
+                            title={`${c.events.toLocaleString("en-US")} events · ${formatSignedPct(c.vs_index, 2)} vs the index · t = ${t}`}
+                            style={{ background: `color-mix(in oklab, var(${c.vs_average >= 0 ? "--undervalued" : "--overvalued"}) ${strength}%, transparent)` }}
+                          >
+                            {formatSignedPct(c.vs_average, 1)}
+                            {c.t_stat !== null && <span className="text-xs">{Math.abs(c.t_stat) >= 3 ? "**" : Math.abs(c.t_stat) >= 2 ? "*" : ""}</span>}
+                          </TableCell>
+                        )
+                      })}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </Panel>
+        )
+      })()}
 
       <Panel>
         <PanelHeader>
