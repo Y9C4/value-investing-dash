@@ -1,10 +1,13 @@
 "use client"
 
+import { useRouter } from "next/navigation"
 import {
+  Area,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
   Line,
   LineChart,
   ReferenceArea,
@@ -24,6 +27,7 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart"
 import { STRATEGIES, formatMonth, type StrategyKey } from "@/lib/evidence"
+import { formatSignedPct } from "@/lib/format"
 
 /**
  * The backtest charts on /research. Data arrives from the server already
@@ -269,5 +273,174 @@ export function CalibrationChart({
         />
       </ScatterChart>
     </ChartContainer>
+  )
+}
+
+export type EventPath = { key: string; label: string; color: string; points: { day: number; car: number }[] }
+export type EventDot = {
+  id: string
+  label: string
+  href?: string
+  day: number
+  car: number
+  /** The key of the path this event belongs to; sets its colour and the average it is compared with. */
+  group: string
+  detail?: string
+}
+
+type PlottedDot = EventDot & { y: number; pinned: boolean; average?: number }
+
+const ROUND_TO = 0.05
+
+/** Average paths after an announcement, plus one dot per recent one; outliers pin to the edge. */
+export function EventDriftChart({
+  paths,
+  band,
+  events = [],
+  xLabel,
+  yLabel,
+  eventLabel = "a stock that reported recently",
+}: {
+  paths: EventPath[]
+  band?: [string, string]
+  events?: EventDot[]
+  xLabel: string
+  yLabel: string
+  eventLabel?: string
+}) {
+  const router = useRouter()
+  const rows = new Map<number, Record<string, number | number[]>>()
+  for (const p of paths) {
+    for (const { day, car } of p.points) {
+      const row = rows.get(day) ?? { day }
+      row[p.key] = car
+      rows.set(day, row)
+    }
+  }
+  const data = [...rows.values()]
+    .sort((a, b) => Number(a.day) - Number(b.day))
+    .map((row) => (band ? { ...row, band: [row[band[0]], row[band[1]]] } : row))
+
+  const colorOf = Object.fromEntries(paths.map((p) => [p.key, p.color]))
+  const averageAt = (group: string, day: number) => paths.find((p) => p.key === group)?.points.find((q) => q.day === day)?.car
+
+  const pathMax = Math.max(0, ...paths.flatMap((p) => p.points.map((q) => Math.abs(q.car))))
+  const dotAbs = events.map((e) => Math.abs(e.car)).sort((a, b) => a - b)
+  const p90 = dotAbs.length ? dotAbs[Math.floor(0.9 * (dotAbs.length - 1))] : 0
+  // Rounded up to the next 5%, never tighter than ±5%.
+  const limit = Math.max(ROUND_TO, Math.ceil((Math.max(p90, pathMax) - 1e-9) / ROUND_TO) * ROUND_TO)
+  const step = limit <= 0.2 ? 0.05 : 0.1
+  const half = Math.floor(limit / step)
+  const ticks = Array.from({ length: half * 2 + 1 }, (_, i) => Number(((i - half) * step).toFixed(4)))
+
+  const dots: PlottedDot[] = events.map((e) => ({
+    ...e,
+    y: Math.max(-limit, Math.min(limit, e.car)),
+    pinned: Math.abs(e.car) > limit,
+    average: averageAt(e.group, e.day),
+  }))
+
+  const config: ChartConfig = Object.fromEntries(paths.map((p) => [p.key, { label: p.label, color: p.color }]))
+  const axisLabel = { fill: "var(--color-muted-foreground)", fontSize: 11 }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <ChartContainer
+        config={config}
+        className="aspect-auto h-72 w-full sm:h-80"
+        role="img"
+        aria-label={`Chart of ${yLabel} against ${xLabel}, from the announcement to day 60, for ${paths.map((p) => p.label).join(" and ")}${events.length ? `, with ${events.length} dots, one per recent announcement` : ""}. The groups separate during the reaction, then drift slowly.`}
+      >
+        <ComposedChart data={data} margin={{ left: 4, right: 12, top: 12, bottom: 12 }}>
+          <CartesianGrid vertical={false} stroke="var(--color-grid)" />
+          <ReferenceArea x1={-1} x2={1} fill="var(--color-muted-foreground)" fillOpacity={0.12} label={{ value: "Reaction", position: "insideBottomLeft", offset: -16, ...axisLabel }} />
+          <ReferenceArea x1={1} x2={60} fillOpacity={0} label={{ value: "Drift", position: "insideBottom", offset: -16, ...axisLabel }} />
+          <ReferenceLine y={0} stroke="var(--color-axis)" />
+          <XAxis
+            type="number"
+            dataKey="day"
+            domain={[-1, 60]}
+            ticks={[-1, 1, 10, 20, 30, 40, 50, 60]}
+            tickLine={false}
+            axisLine={false}
+            tickMargin={22}
+            label={{ value: xLabel, position: "insideBottom", offset: -4, ...axisLabel }}
+            height={58}
+          />
+          <YAxis
+            type="number"
+            domain={[-limit, limit]}
+            ticks={ticks}
+            tickLine={false}
+            axisLine={false}
+            width={48}
+            tickFormatter={(v: number) => formatSignedPct(v, 0)}
+          />
+          <ChartTooltip
+            cursor={false}
+            shared={false}
+            content={(props) => {
+              const d = props.payload?.map((x) => x.payload as PlottedDot).find((x) => x && "id" in x)
+              if (!props.active || !d) return null
+              return (
+                <div className="grid gap-1 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl">
+                  <span className="font-medium">{d.label}</span>
+                  {d.detail && <span className="text-muted-foreground">{d.detail}</span>}
+                  <span className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">So far, day {d.day}</span>
+                    <span className="font-figure">{formatSignedPct(d.car, 1)}</span>
+                  </span>
+                  <span className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">Group average</span>
+                    <span className="font-figure">{formatSignedPct(d.average, 1)}</span>
+                  </span>
+                </div>
+              )
+            }}
+          />
+          {band && <Area dataKey="band" stroke="none" fill="var(--color-muted-foreground)" fillOpacity={0.12} activeDot={false} isAnimationActive={false} />}
+          {paths.map((p) => (
+            <Line key={p.key} dataKey={p.key} type="linear" stroke={p.color} strokeWidth={2} dot={false} activeDot={false} isAnimationActive={false} />
+          ))}
+          {events.length > 0 && (
+            <Scatter
+              data={dots}
+              dataKey="y"
+              isAnimationActive={false}
+              shape={(props: unknown) => {
+                const { cx = 0, cy = 0, payload } = props as { cx?: number; cy?: number; payload: PlottedDot }
+                const fill = colorOf[payload.group]
+                const open = payload.href ? () => router.push(payload.href!) : undefined
+                return payload.pinned ? (
+                  <path
+                    d={payload.car > 0 ? `M${cx},${cy - 2} l5,8 h-10 z` : `M${cx},${cy + 2} l5,-8 h-10 z`}
+                    fill={fill}
+                    fillOpacity={0.6}
+                    className={payload.href ? "cursor-pointer" : undefined}
+                    onClick={open}
+                  />
+                ) : (
+                  <circle cx={cx} cy={cy} r={3.5} fill={fill} fillOpacity={0.8} className={payload.href ? "cursor-pointer" : undefined} onClick={open} />
+                )
+              }}
+            />
+          )}
+        </ComposedChart>
+      </ChartContainer>
+      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {paths.map((p) => (
+          <span key={p.key} className="flex items-center gap-1.5">
+            <span className="h-0.5 w-3 shrink-0" style={{ background: p.color }} aria-hidden="true" />
+            {p.label}
+          </span>
+        ))}
+        {events.length > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="size-2 shrink-0 rounded-full bg-muted-foreground" aria-hidden="true" />
+            {eventLabel}
+          </span>
+        )}
+      </p>
+    </div>
   )
 }

@@ -7,6 +7,7 @@ import {
   RiFilter3Line,
   RiFlaskLine,
   RiInformationLine,
+  RiLineChartLine,
   RiPieChartLine,
 } from "@remixicon/react"
 
@@ -20,6 +21,7 @@ const NAV = [
   { href: "/screener", label: "Stock screener", hint: "Rank and filter the S&P 500", icon: RiFilter3Line },
   { href: "/portfolio", label: "Portfolio optimiser", hint: "Build a mix from your picks", icon: RiPieChartLine },
   { href: "/research", label: "Backtest results", hint: "How well the ranking worked", icon: RiFlaskLine },
+  { href: "/drift", label: "Earnings drift", hint: "Do prices keep moving after results", icon: RiLineChartLine },
   { href: "/methodology", label: "Methodology", hint: "Models and assumptions", icon: RiInformationLine },
 ]
 

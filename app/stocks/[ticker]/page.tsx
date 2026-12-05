@@ -4,6 +4,7 @@ import { StockDetail } from "@/components/stock-detail"
 import { StockStanding, StockVerdict } from "@/components/stock-verdict"
 import { PriceChartCard, PriceChartLoader } from "@/components/ticker-history"
 import { readStoredCloses } from "@/lib/closes"
+import { loadLatestDrift } from "@/lib/drift"
 import { rankUniverse } from "@/lib/screen"
 import { ratioContext } from "@/lib/sectors"
 import { loadUniverse } from "@/lib/universe"
@@ -33,7 +34,10 @@ export default async function StockPage({ params }: PageProps<"/stocks/[ticker]"
 
   if (!stock) notFound()
 
-  const closes = await readStoredCloses(symbol).catch(() => null)
+  const [closes, drift] = await Promise.all([
+    readStoredCloses(symbol).catch(() => null),
+    loadLatestDrift(symbol).catch(() => null),
+  ])
 
   // Ranked over the whole index at all four models, as the screener opens.
   const valueMomentum = rankUniverse(stocks, [], ["value", "momentum"])
@@ -62,6 +66,7 @@ export default async function StockPage({ params }: PageProps<"/stocks/[ticker]"
         marketReturn={marketReturn}
         valueRank={valueRank}
         ratios={ratioContext(stocks, stock)}
+        drift={drift}
         standing={<StockStanding stock={stock} stocks={stocks} />}
         blends={[
           { label: "Value + momentum composite", score },
