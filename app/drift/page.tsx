@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/table"
 import { loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
-import { formatSignedPct } from "@/lib/format"
+import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 
 export const metadata = {
   title: "Earnings drift",
@@ -29,6 +29,8 @@ const HORIZONS = [
   { horizon: 20, label: "Drift to day 20", span: "from the close of day +1" },
   { horizon: 60, label: "Drift to day 60", span: "from the close of day +1" },
 ] as const
+
+const SIDE_HORIZONS = [5, 20, 60] as const
 
 export default async function DriftPage() {
   const study = await loadDriftStudy()
@@ -145,6 +147,63 @@ export default async function DriftPage() {
           </PanelBody>
         </Panel>
       </section>
+
+      {study.sides.length > 0 && (
+        <Panel>
+          <PanelHeader>
+            <PanelTitle>
+              Each side against the average stock
+              <Info title="Each side against the average stock" side="bottom">
+                The benchmark is the average stock reporting that quarter, so the index&rsquo;s own rise is removed. A
+                negative bottom-fifth number is the bearish drift. Quarters ahead is the share of quarters in which
+                the fifth beat that average.
+              </Info>
+            </PanelTitle>
+            <PanelMeta>* t of 2 or more · ** t of 3 or more</PanelMeta>
+          </PanelHeader>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Side</TableHead>
+                  {SIDE_HORIZONS.map((h) => (
+                    <TableHead key={h} className="text-right">Day {h}</TableHead>
+                  ))}
+                  <TableHead className="text-right">Quarters ahead</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(["top", "bottom"] as const).map((side) => {
+                  const row = (h: number) => study.sides.find((r) => r.side === side && r.horizon === h)
+                  const last = row(60)
+                  return (
+                    <TableRow key={side}>
+                      <TableCell className="font-medium">{side === "top" ? "Top fifth" : "Bottom fifth"}</TableCell>
+                      {SIDE_HORIZONS.map((h) => {
+                        const r = row(h)
+                        return (
+                          <TableCell key={h} className="text-right font-figure">
+                            {r ? (
+                              <>
+                                {formatSignedPct(r.excess, 2)} <span className="text-xs"><TStat t={r.t_stat} /></span>
+                              </>
+                            ) : (
+                              DASH
+                            )}
+                          </TableCell>
+                        )
+                      })}
+                      <TableCell className="text-right font-figure text-muted-foreground">
+                        {last ? formatPct(last.share_above, 0) : DASH}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </Panel>
+      )}
 
       <Panel>
         <PanelHeader>

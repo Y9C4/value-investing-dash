@@ -1,0 +1,64 @@
+import type { DriftCurvePoint, DriftSetup } from "./drift"
+import { pooledPath } from "./drift-paths.ts"
+import { bsPrice, type Leg, type OptType, type Quote, type Setup } from "./option-lab.ts"
+
+const DEFAULT_RATE = 0.04
+
+/** The side's pooled mean CAR indexed so curve[d] is day d (0..60); a day with no events carries the previous value. */
+function curveOf(rows: DriftCurvePoint[], bull: boolean): number[] {
+  const out: number[] = []
+  let last = 0
+  for (const { day, car } of pooledPath(rows, bull ? [9, 10] : [1, 2])) {
+    if (day < 0) continue
+    while (out.length < day) out.push(last)
+    out[day] = last = car
+  }
+  return out
+}
+
+/** Volatility at which Black-Scholes reproduces the price, or null when the price is outside no-arbitrage bounds. */
+function impliedVol(type: OptType, S: number, K: number, r: number, tau: number, price: number): number | null {
+  const pvK = K * Math.exp(-r * tau)
+  const [lo, hi] = type === "C" ? [Math.max(S - pvK, 0), S] : [Math.max(pvK - S, 0), pvK]
+  if (!(tau > 0) || price <= lo + 1e-9 || price >= hi - 1e-9) return null
+  let a = 1e-3
+  let b = 5
+  for (let i = 0; i < 60; i++) {
+    const m = (a + b) / 2
+    if (bsPrice(type, S, K, r, m, tau) < price) a = m
+    else b = m
+  }
+  return (a + b) / 2
+}
+
+/** The engine's inputs for a stored setup, or null when it has no usable chain, price or drift curve. */
+export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
+  const curve = curveOf(curveRows, row.side === "bull")
+  const rate = row.rate ?? DEFAULT_RATE
+  const entry = Date.parse(row.entry_date)
+  // Yahoo's own IV disagrees with the quoted mid by about 10%, which would show up as phantom profit or loss; re-derive it from the mid.
+  const quotes = (row.chain ?? []).flatMap(([expiry, type, strike, bid, ask, , openInterest, volume]): Quote[] => {
+    const tau = (Date.parse(expiry) - entry) / 86400000 / 365
+    const iv = row.spot ? impliedVol(type, row.spot, strike, rate, tau, (bid + ask) / 2) : null
+    return iv === null ? [] : [{ expiry, type, strike, bid, ask, iv, openInterest: openInterest ?? 0, volume: volume ?? 0 }]
+  })
+  if (!row.spot || !quotes.length || curve.length < 2) return null
+  return {
+    setup: {
+      spot: row.spot,
+      rate,
+      entryDate: row.entry_date,
+      nextReport: row.next_report,
+      daysElapsed: row.days_elapsed,
+      side: row.side,
+      curve,
+    },
+    quotes,
+  }
+}
+
+/** "Buy $150 call · sell $165 call". */
+export const legsLabel = (legs: Leg[]) =>
+  legs.map((l) => `${l.qty > 0 ? "Buy" : "sell"} $${l.strike} ${l.type === "C" ? "call" : "put"}`).join(" · ")
+
+export const daysLabel = (n: number) => `${n} day${n === 1 ? "" : "s"}`

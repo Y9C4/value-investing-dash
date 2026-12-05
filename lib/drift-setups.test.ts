@@ -1,0 +1,63 @@
+// Run with: node --test lib/drift-setups.test.ts
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import { bsPrice } from "./option-lab.ts"
+import { legsLabel, toEngine } from "./drift-setups.ts"
+
+const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
+const curve = [
+  point(9, -1, 0.5), point(9, 0, 0), point(10, 0, 0), point(9, 1, 0.01, 300), point(10, 1, 0.03, 100),
+  point(9, 3, 0.05, 1), point(1, 0, 0), point(1, 1, -0.02), point(2, 1, -0.04), point(5, 1, 0.9),
+]
+// Yahoo's iv column is deliberately wrong here: the engine must take volatility from the mid.
+const MID_100 = bsPrice("C", 100, 100, 0.04, 0.3, (Date.parse("2027-03-19") - Date.parse("2026-12-07")) / 86400000 / 365)
+const row = {
+  ticker: "AAA", report_date: "2026-11-01", decile: 10, side: "bull", surprise: 0.02, days_elapsed: 20, drift_to_date: 0.04,
+  entry_date: "2026-12-07", next_report: "2027-02-10", next_report_estimated: false, spot: 100, spot_at: null, rate: null,
+  chain: [
+    ["2027-03-19", "C", 100, MID_100 - 0.05, MID_100 + 0.05, 0.9, 500, 10],
+    ["2027-03-19", "C", 120, 1, 1.1, null, null, null],
+    ["2027-03-19", "C", 90, 5, 5.2, 0.3, null, null],
+  ],
+  note: null, fetched_at: "2026-12-05T00:00:00Z",
+} as Parameters<typeof toEngine>[0]
+
+test("bull uses deciles 9-10 weighted by events, indexed by day, filling a day with no events", () => {
+  const { setup } = toEngine(row, curve)!
+  assert.equal(setup.curve.length, 4)
+  assert.equal(setup.curve[0], 0)
+  assert.ok(Math.abs(setup.curve[1] - 0.015) < 1e-12)
+  assert.equal(setup.curve[2], setup.curve[1])
+  assert.equal(setup.curve[3], 0.05)
+})
+
+test("bear uses deciles 1-2 and the row's own fields", () => {
+  const { setup } = toEngine({ ...row, side: "bear", decile: 1 }, curve)!
+  assert.ok(Math.abs(setup.curve[1] + 0.03) < 1e-12)
+  assert.deepEqual(
+    [setup.side, setup.spot, setup.entryDate, setup.nextReport, setup.daysElapsed, setup.rate],
+    ["bear", 100, "2026-12-07", "2027-02-10", 20, 0.04],
+  )
+})
+
+test("quotes take their volatility from the mid and drop prices outside no-arbitrage bounds", () => {
+  const { quotes } = toEngine(row, curve)!
+  assert.equal(quotes.length, 2)
+  assert.ok(Math.abs(quotes[0].iv - 0.3) < 1e-6)
+  assert.deepEqual([quotes[0].openInterest, quotes[0].volume, quotes[1].strike, quotes[1].openInterest], [500, 10, 120, 0])
+  // a $90 call quoted at 5.1 is worth less than its $10+ intrinsic value
+  assert.ok(!quotes.some((q) => q.strike === 90))
+})
+
+test("no chain, no spot or no curve gives null", () => {
+  assert.equal(toEngine({ ...row, chain: null }, curve), null)
+  assert.equal(toEngine({ ...row, spot: null }, curve), null)
+  assert.equal(toEngine(row, []), null)
+})
+
+test("legsLabel names each leg", () => {
+  const leg = { type: "P", strike: 152.5, bid: 1, ask: 1, iv: 0.3 } as const
+  assert.equal(legsLabel([{ ...leg, qty: 1 }]), "Buy $152.5 put")
+  assert.equal(legsLabel([{ ...leg, qty: 1 }, { ...leg, strike: 135, qty: -1 }]), "Buy $152.5 put · sell $135 put")
+})

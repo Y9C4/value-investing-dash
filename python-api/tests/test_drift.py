@@ -1,5 +1,6 @@
 """drift.refresh, drift.check and the pipeline's isolation of a drift failure."""
 
+import json
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ def _stub_pipeline(monkeypatch, drift_refresh):
     monkeypatch.setattr(pipeline.dw, "connect", lambda: conn)
     monkeypatch.setattr(pipeline.dw, "refresh", lambda c: {"stocks": 7})
     monkeypatch.setattr(pipeline.drift, "refresh", drift_refresh)
-    monkeypatch.setattr(pipeline.drift, "snapshot_trades", lambda c: {"written": 0})
+    monkeypatch.setattr(pipeline.drift, "snapshot_setups", lambda c: {"written": 0})
     monkeypatch.setattr(jobs, "record", lambda job, res: None)
 
 
@@ -101,69 +102,43 @@ def test_a_drift_failure_keeps_the_warehouse_refresh_and_marks_it_partial(monkey
     assert jobs.status_of(out) == "partial"
 
 
-def test_black_scholes_matches_the_textbook_value():
-    assert drift.bs_call(100, 100, 1, 0.05, 0.2) == pytest.approx(10.4506, abs=1e-4)
-    assert drift.bs_delta(100, 100, 1, 0.05, 0.2) == pytest.approx(0.6368, abs=1e-4)
-
-
 def test_sessions_skip_holidays_and_weekends():
     # 5 sessions after Fri 11-20 with Thanksgiving (11-26) closed
     assert drift.add_sessions(date(2026, 11, 20), 5) == date(2026, 11, 30)
     assert drift.add_sessions(date(2026, 12, 5), -1) == date(2026, 12, 4)  # Saturday rolls forward first
 
 
-def test_exit_is_the_session_before_the_next_report_when_earlier():
-    last = date(2026, 12, 4)
-    assert drift.exit_for(last, 59, date(2027, 3, 1)) == (date(2026, 12, 7), "day 60")
-    assert drift.exit_for(last, 30, date(2027, 1, 12)) == (date(2027, 1, 11), "next report")
-
-
-def test_expiry_is_the_first_one_a_week_past_exit():
-    exp = ["2026-12-18", "2026-12-24", "2027-01-15", "2027-02-19"]
-    assert drift.choose_expiry(exp, date(2026, 12, 17)) == "2026-12-24"
-    assert drift.choose_expiry(exp, date(2027, 2, 12)) == "2027-02-19"
-    assert drift.choose_expiry(exp, date(2027, 2, 13)) is None
-
-
-def _calls(rows):
-    return pd.DataFrame(rows, columns=["strike", "bid", "ask", "openInterest"])
-
-
-def test_strike_is_nearest_with_a_bid_and_ties_go_lower():
-    calls = _calls([(95, 6, 7, 1), (100, 0, 3, 1), (105, 2, 3, 1)])
-    assert drift.choose_call(calls, 100)["strike"] == 95
-    assert drift.choose_call(_calls([(100, 0, 1, 1)]), 100) is None
-
-
-def test_liquid_needs_open_interest_and_a_tight_spread():
-    assert drift.is_liquid(1.00, 1.05, 100)
-    assert not drift.is_liquid(1.00, 1.05, 99)
-    assert not drift.is_liquid(1.00, 1.30, 500)
-    assert not drift.is_liquid(0, 0.05, 500)
-    assert not drift.is_liquid(1.00, 1.05, None)
-
-
 class FakeTicker:
+    """Quotes for a 100 spot; expiries 2026-12-11 (too soon), 2026-12-24, 2027-03-19, 2027-04-16 and 2027-07-16 (past next report + 60 days)."""
+
+    expiries = ("2026-12-11", "2026-12-24", "2027-03-19", "2027-04-16", "2027-07-16")
+    calendar = {"Earnings Date": [date(2026, 12, 1), date(2027, 2, 10)]}
+    underlying = {"regularMarketPrice": 100.0, "regularMarketTime": 1796000000}
+
     def __init__(self, ticker):
         self.ticker = ticker
-        self.calendar = {"Earnings Date": [date(2026, 12, 1), date(2027, 2, 10)]}
-        self.options = ("2027-03-19",)
-        self.underlying = {"regularMarketPrice": 100.0, "regularMarketTime": 1796000000}
+        self.fetched = []
+
+    @property
+    def options(self):
+        if self.ticker == "NOLIST":
+            return ()
+        if self.ticker == "DOWN":
+            raise ConnectionError("yahoo down")
+        return self.expiries
 
     def option_chain(self, expiry):
+        self.fetched.append(expiry)
         if self.ticker == "BAD":
             raise ConnectionError("yahoo down")
-        calls = pd.DataFrame({
-            "contractSymbol": ["C100"], "lastTradeDate": [pd.Timestamp("2026-12-04", tz="UTC")],
-            "strike": [100.0], "bid": [4.0], "ask": [4.1], "volume": [10.0],
-            "openInterest": [500.0], "impliedVolatility": [0.3],
-        })
-        return SimpleNamespace(calls=calls, underlying=self.underlying)
 
+        def leg(rows):
+            return pd.DataFrame(rows, columns=["strike", "bid", "ask", "impliedVolatility", "openInterest", "volume"])
 
-def test_top_fifth_path_weights_deciles_by_events():
-    path = drift.top_fifth_path([(1, 0.10, 1), (1, 0.20, 3), (2, 0.0, 5)])
-    assert path == {1: pytest.approx(0.175), 2: 0.0}
+        calls = leg([(100, 4.0, 4.1, 0.3, 500.0, 10.0), (120, 1.0, 1.1, 0.31, float("nan"), float("nan")),
+                     (130, 0.2, 0.3, 0.3, 5.0, 1.0), (110, 0.0, 2.0, 0.3, 5.0, 1.0)])
+        puts = leg([(80, 0.8, 0.9, 0.32, 500.0, 3.0), (100, 3.6, 3.7, 0.3, 500.0, 1.0), (70, 0.1, 0.2, 0.4, 5.0, 0.0)])
+        return SimpleNamespace(calls=calls, puts=puts, underlying=self.underlying)
 
 
 class WriteConn(FakeConn):
@@ -177,33 +152,82 @@ class WriteConn(FakeConn):
         self.rows = next((v for k, v in self.answers.items() if k in query), [])
 
     def executemany(self, query, rows):
-        self.inserted = list(rows)
+        self.query, self.inserted = query, list(rows)
 
     def rollback(self):
         self.rollbacks += 1
 
 
-def test_snapshot_writes_rows_and_records_a_quote_error_as_a_note():
+def _snapshot(latest, client=FakeTicker):
     conn = WriteConn({
-        "from drift.curve": [(d, d / 1000, 1) for d in range(1, 61)]
-        + [(d, d / 500, 3) for d in range(1, 61)],
-        "from public.drift_latest": [
-            ("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04),
-            ("BAD", date(2026, 11, 2), 10, 0.03, 20, 0.05),
-        ],
+        "from public.drift_latest": latest,
         "from raw.daily_prices": [(date(2026, 12, 4),)],
         "from warehouse.market": [(0.04,)],
     })
-    out = drift.snapshot_trades(conn, ticker_client=FakeTicker)
-    assert (out["candidates"], out["written"], out["liquid"], out["errors"]) == (2, 2, 1, 1)
-    assert conn.commits == 1 and "delete from drift.trades" in conn.queries
-    cols = drift.TRADE_COLUMNS
-    good, bad = (dict(zip(cols, r)) for r in conn.inserted)
-    assert good["ticker"] == "GOOD" and good["contract"] == "C100" and good["liquid"] is True
-    assert good["decile"] == 9 and bad["decile"] == 10
-    assert any("decile in (9, 10)" in q for q in conn.queries)
-    # weighted car at day d = (d/1000 + 3 * d/500) / 4 = 7d/4000
-    assert good["expected_drift"] == pytest.approx(7 * 40 / 4000) and good["next_report"] == date(2027, 2, 10)
-    assert good["spot_at"] == datetime.fromtimestamp(1796000000, tz=timezone.utc)
-    assert good["breakeven_move"] == pytest.approx(0.041) and good["modelled_return"] is not None
-    assert bad["note"] == "quote error: ConnectionError" and bad["contract"] is None
+    tickers = {}
+
+    def ticker_client(name):
+        return tickers.setdefault(name, client(name))
+
+    out = drift.snapshot_setups(conn, ticker_client=ticker_client)
+    return out, conn, tickers, {r[0]: dict(zip(drift.SETUP_COLUMNS, r)) for r in conn.inserted}
+
+
+def test_only_expiries_from_a_week_after_entry_to_sixty_days_past_the_next_report_are_fetched():
+    # entry is Mon 2026-12-07, so the floor is 12-14; next report 2027-02-10 puts the ceiling at 2027-04-11
+    _, _, tickers, _ = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)])
+    assert tickers["GOOD"].fetched == ["2026-12-24", "2027-03-19"]
+
+
+def test_a_bull_setup_keeps_calls_near_the_money_with_a_bid_as_tuples():
+    out, conn, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 10, 0.03, 20, 0.05)])
+    row = rows["GOOD"]
+    chain = json.loads(row["chain"])
+    # the 130 strike is outside 75%-125% of 100 and the 110 strike has no bid
+    assert [q[2] for q in chain] == [100.0, 120.0, 100.0, 120.0]
+    assert {q[1] for q in chain} == {"C"}
+    assert chain[0] == ["2026-12-24", "C", 100.0, 4.0, 4.1, 0.3, 500, 10]
+    assert chain[1][6:] == [None, None]
+    assert (row["side"], row["decile"], row["rate"], row["next_report"]) == ("bull", 10, 0.04, date(2027, 2, 10))
+    assert row["entry_date"] == date(2026, 12, 7) and row["spot"] == 100.0 and row["note"] is None
+    assert row["spot_at"] == datetime.fromtimestamp(1796000000, tz=timezone.utc)
+    assert out["candidates"] == out["written"] == out["with_chain"] == 1
+    assert (out["quotes"], out["errors"]) == (4, 0)
+    assert conn.commits == 1 and "delete from drift.setups" in conn.queries
+    assert any("decile in (1, 2, 9, 10)" in q and "days_elapsed < 60" in q for q in conn.queries)
+
+
+def test_a_bear_setup_keeps_puts_only_and_drops_strikes_outside_the_band():
+    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 1, -0.03, 20, -0.05)])
+    chain = json.loads(rows["GOOD"]["chain"])
+    assert rows["GOOD"]["side"] == "bear"
+    assert [q[2] for q in chain if q[0] == "2026-12-24"] == [80.0, 100.0]
+    assert {q[1] for q in chain} == {"P"}
+
+
+def test_a_failing_ticker_does_not_abort_the_run():
+    out, conn, _, rows = _snapshot([
+        ("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05),
+        ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05),
+        ("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04),
+        ("NOLIST", date(2026, 11, 1), 9, 0.02, 20, 0.04),
+    ])
+    assert (out["candidates"], out["written"], out["with_chain"], out["errors"]) == (4, 4, 1, 2)
+    assert conn.commits == 1
+    assert rows["BAD"]["chain"] is None and rows["BAD"]["note"] == "2 of 2 expiries failed" and rows["BAD"]["spot"] is None
+    assert rows["DOWN"]["note"] == "quote error: ConnectionError"
+    assert rows["NOLIST"]["note"] == "no listed expiry in range"
+    assert rows["GOOD"]["chain"] is not None
+
+
+def test_more_than_three_failed_expiries_are_noted_but_the_rest_are_kept():
+    class Flaky(FakeTicker):
+        expiries = ("2026-12-24", "2027-01-15", "2027-02-19", "2027-03-19", "2027-04-09")
+
+        def option_chain(self, expiry):
+            if expiry != "2026-12-24":
+                raise ConnectionError("yahoo down")
+            return super().option_chain(expiry)
+
+    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Flaky)
+    assert rows["GOOD"]["note"] == "4 of 5 expiries failed" and len(json.loads(rows["GOOD"]["chain"])) == 2

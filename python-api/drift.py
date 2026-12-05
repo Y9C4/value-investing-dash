@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-import math
+import json
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,22 +16,16 @@ import pandas as pd
 import psycopg
 import yfinance as yf
 from pandas.tseries.holiday import USFederalHolidayCalendar
-from scipy.stats import norm, spearmanr
+from scipy.stats import spearmanr
 
 import dw
 
-TRADE_WORKERS = 4
+SETUP_WORKERS = 4
+MAX_EXPIRY_FAILURES = 3
+STRIKE_BAND = 0.25
 DEFAULT_RATE = 0.04
 # shortcut: US federal holidays miss Good Friday and count Columbus/Veterans Day closed; use an exchange calendar if dates must be exact.
 _HOLIDAYS = USFederalHolidayCalendar().holidays("2024-01-01", "2035-12-31").values.astype("datetime64[D]")
-
-TRADE_COLUMNS = (
-    "ticker", "report_date", "decile", "surprise", "days_elapsed", "drift_to_date", "expected_drift",
-    "entry_date", "exit_date", "exit_reason", "next_report", "next_report_estimated",
-    "spot", "spot_at", "contract", "expiry", "strike", "bid", "ask", "mid", "iv", "delta",
-    "open_interest", "volume", "last_trade_at", "breakeven_move", "modelled_return",
-    "liquid", "note",
-)
 
 
 def refresh(conn: psycopg.Connection) -> dict:
@@ -78,55 +72,6 @@ def add_sessions(d: date, n: int) -> date:
     return np.busday_offset(np.datetime64(d), n, roll="forward", holidays=_HOLIDAYS).astype(date)
 
 
-def exit_for(last_session: date, days_elapsed: int, next_report: date) -> tuple[date, str]:
-    day60 = add_sessions(last_session, 60 - days_elapsed)
-    before = add_sessions(next_report, -1)
-    return (before, "next report") if before < day60 else (day60, "day 60")
-
-
-def bs_call(spot: float, strike: float, t: float, rate: float, vol: float) -> float:
-    if t <= 0 or vol <= 0:
-        return max(spot - strike, 0.0)
-    d1 = (math.log(spot / strike) + (rate + vol * vol / 2) * t) / (vol * math.sqrt(t))
-    return spot * norm.cdf(d1) - strike * math.exp(-rate * t) * norm.cdf(d1 - vol * math.sqrt(t))
-
-
-def bs_delta(spot: float, strike: float, t: float, rate: float, vol: float) -> float:
-    if t <= 0 or vol <= 0:
-        return float(spot > strike)
-    return float(norm.cdf((math.log(spot / strike) + (rate + vol * vol / 2) * t) / (vol * math.sqrt(t))))
-
-
-def choose_expiry(expiries, exit_date: date) -> str | None:
-    """First listed expiry at least a week after exit, clear of final-week decay."""
-    floor = exit_date + timedelta(days=7)
-    return next((e for e in sorted(expiries) if date.fromisoformat(e) >= floor), None)
-
-
-def choose_call(calls: pd.DataFrame, spot: float):
-    """Quoted call nearest the money; a tie takes the lower strike."""
-    quoted = calls[calls["bid"] > 0]
-    if quoted.empty:
-        return None
-    return quoted.assign(gap=(quoted["strike"] - spot).abs()).sort_values(["gap", "strike"]).iloc[0]
-
-
-def is_liquid(bid: float, ask: float, open_interest) -> bool:
-    mid = (bid + ask) / 2
-    return bool(bid > 0 and mid > 0 and open_interest is not None and open_interest >= 100
-                and (ask - bid) / mid <= 0.10)
-
-
-def top_fifth_path(rows) -> dict[int, float]:
-    """Events-weighted mean car per day over (day, car, events) rows of deciles 9 and 10."""
-    num: dict[int, float] = {}
-    den: dict[int, int] = {}
-    for day, car, events in rows:
-        num[day] = num.get(day, 0.0) + float(car) * events
-        den[day] = den.get(day, 0) + events
-    return {d: num[d] / den[d] for d in num if den[d]}
-
-
 def _num(x):
     return None if x is None or pd.isna(x) else float(x)
 
@@ -139,90 +84,87 @@ def _next_report(tk, last_session: date, report_date: date) -> tuple[date, bool]
         return report_date + timedelta(days=91), True
 
 
-def build_row(cand: dict, last_session: date, rate: float, today: date, client) -> dict | None:
-    """One trade row, or None when the exit is not after the entry."""
+def _quotes(frame: pd.DataFrame, expiry: str, kind: str, spot: float) -> list[list]:
+    """[expiry, type, strike, bid, ask, iv, open_interest, volume] for quoted strikes within the band of spot."""
+    out = []
+    for r in frame.to_dict("records"):
+        if not (r["bid"] > 0 and abs(r["strike"] / spot - 1) <= STRIKE_BAND):
+            continue
+        oi, vol = _num(r["openInterest"]), _num(r["volume"])
+        out.append([expiry, kind, float(r["strike"]), float(r["bid"]), float(r["ask"]), _num(r["impliedVolatility"]),
+                    None if oi is None else int(oi), None if vol is None else int(vol)])
+    return out
+
+
+def build_setup(cand: dict, last_session: date, rate: float, client) -> tuple[dict, int]:
+    """A drift.setups row for one candidate and how many Yahoo fetches failed."""
     tk = client(cand["ticker"])
     next_report, estimated = _next_report(tk, last_session, cand["report_date"])
     entry = add_sessions(last_session, 1)
-    exit_date, reason = exit_for(last_session, cand["days_elapsed"], next_report)
-    if exit_date <= entry:
-        return None
-    row = dict.fromkeys(TRADE_COLUMNS) | {
-        "ticker": cand["ticker"], "report_date": cand["report_date"], "decile": cand["decile"],
-        "surprise": cand["surprise"], "days_elapsed": cand["days_elapsed"],
-        "drift_to_date": cand["drift_to_date"], "expected_drift": cand["expected_drift"],
-        "entry_date": entry, "exit_date": exit_date, "exit_reason": reason,
-        "next_report": next_report, "next_report_estimated": estimated,
+    bull = cand["decile"] >= 9
+    row = cand | {
+        "side": "bull" if bull else "bear", "entry_date": entry, "next_report": next_report,
+        "next_report_estimated": estimated, "rate": rate, "spot": None, "spot_at": None, "chain": None, "note": None,
     }
     try:
-        expiries = tk.options
-        if not expiries:
-            return row | {"note": "no listed options"}
-        expiry = choose_expiry(expiries, exit_date)
-        if expiry is None:
-            return row | {"note": "no expiry after exit"}
-        chain = tk.option_chain(expiry)
-        spot = float(chain.underlying["regularMarketPrice"])
-        spot_at = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
-        row |= {"spot": spot, "spot_at": spot_at, "expiry": date.fromisoformat(expiry)}
-        pick = choose_call(chain.calls, spot)
-        if pick is None:
-            return row | {"note": "no quoted calls"}
-        bid, ask, iv = float(pick["bid"]), float(pick["ask"]), _num(pick["impliedVolatility"])
-        strike = float(pick["strike"])
-        oi = _num(pick["openInterest"])
-        last_trade = pick["lastTradeDate"]
-        row |= {
-            "contract": pick["contractSymbol"], "strike": strike, "bid": bid, "ask": ask,
-            "mid": (bid + ask) / 2, "iv": iv,
-            "open_interest": None if oi is None else int(oi),
-            "volume": None if _num(pick["volume"]) is None else int(pick["volume"]),
-            "last_trade_at": None if pd.isna(last_trade) else pd.Timestamp(last_trade).to_pydatetime(),
-            "liquid": is_liquid(bid, ask, None if oi is None else int(oi)),
-        }
-        if ask > 0:
-            row["breakeven_move"] = (strike + ask) / spot - 1
-        if iv and iv > 0:
-            expiry_d = date.fromisoformat(expiry)
-            row["delta"] = bs_delta(spot, strike, (expiry_d - today).days / 365, rate, iv)
-            if ask > 0:
-                value = bs_call(spot * (1 + cand["expected_drift"]), strike,
-                                (expiry_d - exit_date).days / 365, rate, iv)
-                row["modelled_return"] = value / ask - 1
-        return row
+        expiries = [e for e in tk.options
+                    if entry + timedelta(days=7) <= date.fromisoformat(e) <= next_report + timedelta(days=60)]
     except Exception as exc:  # noqa: BLE001 - Yahoo failures are recorded per ticker, not fatal
-        return row | {"note": f"quote error: {type(exc).__name__}"}
+        return row | {"note": f"quote error: {type(exc).__name__}"}, 1
+    if not expiries:
+        return row | {"note": "no listed expiry in range"}, 0
+
+    quotes: list[list] = []
+    failed = 0
+    for expiry in expiries:
+        try:
+            chain = tk.option_chain(expiry)
+            if row["spot"] is None:
+                row["spot"] = float(chain.underlying["regularMarketPrice"])
+                row["spot_at"] = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
+            quotes += _quotes(chain.calls if bull else chain.puts, expiry, "C" if bull else "P", row["spot"])
+        except Exception:  # noqa: BLE001 - one bad expiry should not lose the others
+            failed += 1
+    if failed > MAX_EXPIRY_FAILURES or (failed and not quotes):
+        row["note"] = f"{failed} of {len(expiries)} expiries failed"
+    elif not quotes:
+        row["note"] = "no quoted strikes"
+    row["chain"] = quotes or None
+    return row, failed
 
 
-def snapshot_trades(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
-    """Replace drift.trades with today's setups in one transaction, so a failed run keeps yesterday's."""
+SETUP_COLUMNS = (
+    "ticker", "report_date", "decile", "side", "surprise", "days_elapsed", "drift_to_date", "entry_date",
+    "next_report", "next_report_estimated", "spot", "spot_at", "rate", "chain", "note",
+)
+
+
+def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
+    """Replace drift.setups with today's setups and their quotes in one transaction, so a failed run keeps yesterday's."""
     started = time.monotonic()
-    curve = top_fifth_path(dw.query(
-        conn, "select day, car, events from drift.curve where decile in (9, 10)"))
     cands = [
         {"ticker": t, "report_date": r, "decile": int(q), "surprise": _num(s), "days_elapsed": int(d),
-         "drift_to_date": _num(dt), "expected_drift": curve[60] - curve[int(d)]}
+         "drift_to_date": _num(dt)}
         for t, r, q, s, d, dt in dw.query(
             conn, "select ticker, report_date, decile, surprise, days_elapsed, drift_to_date"
-            " from public.drift_latest where decile in (9, 10) and days_elapsed < 60 order by ticker")
-        if 60 in curve and int(d) in curve
+            " from public.drift_latest where decile in (1, 2, 9, 10) and days_elapsed < 60 order by ticker"
+        )
     ]
     last_session = dw.query(conn, "select max(date) from raw.daily_prices where ticker = '^GSPC'")[0][0]
     rate = dw.query(conn, "select short_rate from warehouse.market order by as_of desc limit 1")
     rate = float(rate[0][0]) if rate and rate[0][0] is not None else DEFAULT_RATE
-    today = date.today()
 
-    with ThreadPoolExecutor(max_workers=TRADE_WORKERS) as pool:
-        rows = [r for r in pool.map(
-            lambda c: build_row(c, last_session, rate, today, ticker_client), cands) if r]
+    with ThreadPoolExecutor(max_workers=SETUP_WORKERS) as pool:
+        built = list(pool.map(lambda c: build_setup(c, last_session, rate, ticker_client), cands))
 
     try:
         with conn.cursor() as cur:
-            cur.execute("delete from drift.trades")
+            cur.execute("delete from drift.setups")
             cur.executemany(
-                f"insert into drift.trades ({', '.join(TRADE_COLUMNS)})"
-                f" values ({', '.join(['%s'] * len(TRADE_COLUMNS))})",
-                [tuple(r[c] for c in TRADE_COLUMNS) for r in rows],
+                f"insert into drift.setups ({', '.join(SETUP_COLUMNS)})"
+                f" values ({', '.join('%s::jsonb' if c == 'chain' else '%s' for c in SETUP_COLUMNS)})",
+                [tuple(json.dumps(r[c]) if c == "chain" and r[c] is not None else r[c] for c in SETUP_COLUMNS)
+                 for r, _ in built],
             )
         conn.commit()
     except Exception:
@@ -230,9 +172,10 @@ def snapshot_trades(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
         raise
     return {
         "candidates": len(cands),
-        "written": len(rows),
-        "liquid": sum(bool(r["liquid"]) for r in rows),
-        "errors": sum(str(r["note"]).startswith("quote error") for r in rows),
+        "written": len(built),
+        "with_chain": sum(bool(r["chain"]) for r, _ in built),
+        "quotes": sum(len(r["chain"] or []) for r, _ in built),
+        "errors": sum(bool(f) for _, f in built),
         "duration_seconds": round(time.monotonic() - started, 1),
     }
 

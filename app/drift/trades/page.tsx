@@ -12,14 +12,17 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { loadDriftRecent, loadDriftStudy, loadDriftTrades } from "@/lib/drift"
+import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
+import { daysLabel, legsLabel, toEngine } from "@/lib/drift-setups"
+import { DEFAULTS, search, type Candidate } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
   title: "Live drift setups",
-  description: "Stocks with a top-fifth earnings surprise that are still inside their 60-day drift window, shown as call option trades.",
+  description:
+    "The best option or spread for each top- or bottom-fifth earnings surprise still inside its 60-day drift window, with when to buy and sell.",
 }
 
 const ZONE = "America/New_York"
@@ -29,7 +32,6 @@ const WINDOW_DAYS = 60
 const dateOnly = (d: string) => new Date(`${d}T12:00:00Z`)
 const fmt = (opts: Intl.DateTimeFormatOptions, locale = "en-GB") => new Intl.DateTimeFormat(locale, { timeZone: ZONE, ...opts })
 const shortDate = fmt({ day: "numeric", month: "short" })
-const longDate = fmt({ day: "numeric", month: "short", year: "2-digit" })
 const dayOfWeek = fmt({ weekday: "short", day: "numeric", month: "short" })
 const clock = fmt({ hour: "numeric", minute: "2-digit" }, "en-US")
 
@@ -43,7 +45,27 @@ const median = (xs: number[]) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
 }
 
-const usd = (v: number | null) => (v === null ? DASH : `$${v.toFixed(2)}`)
+type Search = { side?: string | string[]; kind?: string | string[] }
+
+const expiryDate = fmt({ day: "numeric", month: "short", year: "numeric" })
+const sign = (x: number) => (x > 0 ? "text-undervalued" : x < 0 ? "text-overvalued" : "")
+
+function Segmented({ label, options }: { label: string; options: { text: string; href: string; active: boolean }[] }) {
+  return (
+    <nav aria-label={label} className="inline-flex rounded-md border border-border p-0.5 text-sm">
+      {options.map((o) => (
+        <Link
+          key={o.text}
+          href={o.href}
+          aria-current={o.active ? "page" : undefined}
+          className={cn("rounded px-2.5 py-0.5", o.active ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}
+        >
+          {o.text}
+        </Link>
+      ))}
+    </nav>
+  )
+}
 
 function Th({ label, info, className }: { label: string; info: React.ReactNode; className?: string }) {
   return (
@@ -56,17 +78,49 @@ function Th({ label, info, className }: { label: string; info: React.ReactNode; 
   )
 }
 
-export default async function DriftTradesPage() {
-  const [trades, study, recent] = await Promise.all([loadDriftTrades(), loadDriftStudy(), loadDriftRecent()])
+export default async function DriftTradesPage({ searchParams }: { searchParams: Promise<Search> }) {
+  const query = await searchParams
+  const bear = query.side === "bear"
+  const kind = query.kind === "spread" || query.kind === "option" ? query.kind : "any"
+  const href = (side: boolean, k: string) => `?side=${side ? "bear" : "bull"}&kind=${k}`
 
-  const quotedAt = trades.reduce<string | null>((max, t) => (t.spot_at && (!max || t.spot_at > max) ? t.spot_at : max), null)
-  const modelled = trades.filter((t) => t.contract !== null && t.modelled_return !== null)
+  const [all, study, recent] = await Promise.all([loadDriftSetups(), loadDriftStudy(), loadDriftRecent()])
+  const rows = all
+    .filter((s) => (s.side === "bear") === bear)
+    .map((setup) => {
+      const input = study ? toEngine(setup, study.curve) : null
+      const best: Candidate | undefined = input
+        ? search(input.setup, input.quotes, { hedgeMarket: bear }).find((c) => kind === "any" || (c.legs.length > 1) === (kind === "spread"))
+        : undefined
+      return { setup, best }
+    })
+    .sort((a, b) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity))
+
+  const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
+  const priced = rows.flatMap((r) => (r.best ? [r.best] : []))
+  const holdDays = median(priced.filter((c) => c.best.expectedReturn > 0).map((c) => c.best.h))
+  const fifth = bear ? "Bottom-fifth" : "Top-fifth"
   const stats = [
-    { label: "Open setups", info: "Top-fifth reports (the biggest earnings beats) that are still inside their 60-session drift window.", value: String(trades.length) },
-    { label: "Liquid contracts", info: "Contracts with a live bid, at least 100 open contracts, and a bid-ask spread within 10% of the mid price. Thinner ones are hard to trade at the quoted price.", value: String(trades.filter((t) => t.liquid).length) },
-    { label: "Median drift left", info: "The typical historical average of what top-fifth stocks went on to gain, against the S&P 500, from this day to day 60. An average over past reports, not a forecast.", value: formatSignedPct(median(trades.map((t) => t.expected_drift)), 1) },
-    { label: "Median break-even", info: "How far the stock must rise by expiry, typically, for these calls to repay their cost. Compare it with the median drift left.", value: formatSignedPct(median(trades.flatMap((t) => (t.breakeven_move === null ? [] : [t.breakeven_move]))), 1) },
-    { label: "Model return > 0", info: "The call's premium has to be recovered by the stock's move. Historically the remaining drift is far smaller than that, so near-the-money calls held to exit lose on average under these assumptions.", value: `${modelled.filter((t) => t.modelled_return! > 0).length} of ${modelled.length}` },
+    {
+      label: "Open setups",
+      info: `${fifth} reports (the biggest earnings ${bear ? "misses" : "beats"}) that are still inside their 60-session drift window.`,
+      value: String(rows.length),
+    },
+    {
+      label: "Positive expected return",
+      info: "Setups whose best trade has an average return above zero after the bid-ask cost, out of those with a priced trade.",
+      value: `${priced.filter((c) => c.best.expectedReturn > 0).length} of ${priced.length}`,
+    },
+    {
+      label: "Median best expected return",
+      info: "The typical average return of each setup's best trade, held to its sell-on date. An average over modelled outcomes, not a forecast.",
+      value: formatSignedPct(median(priced.map((c) => c.best.expectedReturn)), 0),
+    },
+    {
+      label: "Median holding period",
+      info: "The typical number of trading days between buying and the sell-on date, over only the setups with an edge: those whose best trade has a positive expected return.",
+      value: holdDays === null ? DASH : daysLabel(holdDays),
+    },
   ]
 
   return (
@@ -75,6 +129,30 @@ export default async function DriftTradesPage() {
 
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 className="font-heading text-2xl leading-snug">Live drift setups</h2>
+        <Segmented
+          label="Direction"
+          options={[
+            { text: "Bullish · top fifth", href: href(false, kind), active: !bear },
+            { text: "Bearish · bottom fifth", href: href(true, kind), active: bear },
+          ]}
+        />
+        {bear && (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            market-hedged
+            <Info title="Market-hedged" side="bottom">
+              The put&rsquo;s expected return assumes you also hold S&amp;P 500 exposure matching the position&rsquo;s delta, so the
+              index&rsquo;s rise doesn&rsquo;t count against it. The hedge&rsquo;s own cost isn&rsquo;t modelled.
+            </Info>
+          </span>
+        )}
+        <Segmented
+          label="Trade"
+          options={[
+            { text: "Any", href: href(bear, "any"), active: kind === "any" },
+            { text: "Option", href: href(bear, "option"), active: kind === "option" },
+            { text: "Spread", href: href(bear, "spread"), active: kind === "spread" },
+          ]}
+        />
         {quotedAt && (
           <span className="flex items-center gap-1 font-figure text-xs text-muted-foreground">
             Quotes {stamp(quotedAt)} · delayed
@@ -126,11 +204,11 @@ export default async function DriftTradesPage() {
         </Panel>
       )}
 
-      {trades.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No setups are open right now. Check back after the next data refresh.</p>
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No setups of this kind are open right now. Check back after the next data refresh.</p>
       ) : (
         <>
-          <dl className="grid grid-cols-2 gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-5 [&>div:last-child]:col-span-2 sm:[&>div:last-child]:col-span-1 [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5">
+          <dl className="grid grid-cols-2 gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-4 [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5">
             {stats.map(({ label, info, value }) => (
               <div key={label}>
                 <dt className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -147,94 +225,77 @@ export default async function DriftTradesPage() {
               <Table className="[&_td]:px-2 [&_th]:px-2">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <Th label="Stock" info="The company, the date it reported earnings, and its surprise decile (D10 is the biggest beats, D9 the next tenth)." />
+                    <Th label="Stock" info={`The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.`} />
                     <Th label="Day" info="Trading sessions since the report, out of the 60-session drift window." />
-                    <Th label="Drift so far" className="text-right" info="Return minus the S&P 500's, since the close of day +1." />
-                    <Th label="Drift left" className="text-right" info="The top fifth's historical average gain, against the S&P 500, from today to day 60." />
-                    <Th label="Break-even" className="text-right" info="How far the stock must rise by expiry for the option to repay its cost. Compare it with Drift left." />
-                    <Th label="Model return" className="text-right" info="The option's modelled return at exit if the stock gains the average drift left, the market is flat and implied volatility is unchanged. A model, not a forecast." />
-                    <Th label="Window" info="Entry and exit dates. The exit is day 60, or the session before the next report if that comes first. ≈ marks an estimated report date." />
-                    <Th label="Contract" info="The call option chosen for the trade: expiry date, strike price, and C for call. Hover for the full contract symbol and the option's delta (dollars gained per $1 the stock rises)." />
-                    <Th label="Ask" className="text-right" info="What sellers ask per share; you would buy here. The bid, what buyers pay, is under it. Hover for when the option last traded; older means the quote may be stale." />
-                    <Th label="IV" className="text-right" info="Implied volatility: the yearly price swing the option is pricing in." />
-                    <Th label="Cost" className="text-right" info="Ask price times 100, since one contract covers 100 shares. The most you can lose." />
+                    <Th label="Buy by" info="The next session after the latest price data. The model prices the trade as bought then, at the ask." />
+                    <Th label="Sell on" info="Where an extra day's expected drift stops paying for that day's time decay. The number is trading days held. It is never later than the session before the next report. No edge means no holding period is expected to profit." />
+                    <Th label="Expiry" info="When the option or spread expires. The model keeps at least a week of life after the sell date, clear of the final-week decay." />
+                    <Th label="Trade" info="The best-scoring trade for this setup: the contracts to buy and, for a spread, sell. It is picked from nearby strikes at every listed expiry that has enough open interest and a bid-ask gap within 15% of the mid price." />
+                    <Th label="Cost" className="text-right" info="Net debit per share times 100, since one contract covers 100 shares, at the ask for what you buy and the bid for what you sell. The most you can lose." />
+                    <Th label="Expected return" className="text-right" info={`Average return on the cost if sold on the sell-on date, after paying the bid-ask gap on the way in and out. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of implied, a ${formatPct(DEFAULTS.erp, 0)} equity premium for owning the stock, implied volatility unchanged, and the same bid-ask gap at exit. A model, not a forecast.`} />
+                    <Th label="Chance of profit" className="text-right" info="The share of modelled outcomes in which the trade sells for more than it cost." />
+                    <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return: one outcome in ten is worse than the first number, one in ten better than the second." />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {trades.map((t) => {
-                    const gap = t.contract === null
-                    const dim = !t.liquid || gap
-                    const cell = (text: string, className?: string) => (
-                      <TableCell className={cn("text-right font-figure", className)} title={gap ? (t.note ?? undefined) : undefined}>
-                        {gap ? DASH : text}
-                      </TableCell>
-                    )
+                  {rows.map(({ setup: s, best }) => {
+                    const r = best?.best
+                    const gap = !r || !best
+                    const dash = (cls?: string) => <TableCell className={cn("font-figure", cls)}>{DASH}</TableCell>
                     return (
-                      <TableRow key={`${t.ticker}-${t.report_date}`} className={cn(dim && "text-muted-foreground")}>
+                      <TableRow key={`${s.ticker}-${s.report_date}`} className={cn("relative", (gap || r.expectedReturn <= 0) && "text-muted-foreground")}>
                         <TableCell>
-                          <Link href={`/stocks/${encodeURIComponent(t.ticker)}`} className="font-medium text-foreground hover:underline">
-                            {t.ticker}
+                          <Link
+                            href={`/drift/trades/${encodeURIComponent(s.ticker)}`}
+                            title={gap ? (s.note ?? "No option fits the model's liquidity filters") : undefined}
+                            className="font-medium text-foreground after:absolute after:inset-0 hover:underline"
+                          >
+                            {s.ticker}
                           </Link>
-                          <div className="text-xs text-muted-foreground">
-                            {shortDate.format(dateOnly(t.report_date))}
-                            {t.decile !== undefined && ` · D${t.decile}`}
-                          </div>
+                          <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">D{s.decile}</span>
                         </TableCell>
                         <TableCell>
-                          <span className="font-figure">{t.days_elapsed} / {WINDOW_DAYS}</span>
+                          <span className="font-figure">{s.days_elapsed} / {WINDOW_DAYS}</span>
                           <div
                             role="progressbar"
                             aria-label="Progress through the drift window"
                             aria-valuemin={0}
                             aria-valuemax={WINDOW_DAYS}
-                            aria-valuenow={t.days_elapsed}
+                            aria-valuenow={s.days_elapsed}
                             className="mt-1 h-1 w-16 rounded-full bg-border"
                           >
-                            <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${(t.days_elapsed / WINDOW_DAYS) * 100}%` }} />
+                            <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${(s.days_elapsed / WINDOW_DAYS) * 100}%` }} />
                           </div>
                         </TableCell>
-                        <TableCell className={cn("text-right font-figure", t.drift_to_date > 0 && !dim && "text-foreground")}>
-                          {formatSignedPct(t.drift_to_date, 1)}
-                        </TableCell>
-                        <TableCell className="text-right font-figure">{formatSignedPct(t.expected_drift, 1)}</TableCell>
-                        {cell(formatSignedPct(t.breakeven_move, 1))}
-                        {cell(
-                          formatSignedPct(t.modelled_return, 0),
-                          t.modelled_return !== null && t.modelled_return > 0 && !dim ? "text-foreground" : "text-muted-foreground"
+                        {gap ? (
+                          <>
+                            {dash()}{dash()}{dash()}{dash()}{dash("text-right")}{dash("text-right")}{dash("text-right")}{dash("text-right")}
+                          </>
+                        ) : (
+                          <>
+                            <TableCell className="font-figure">{shortDate.format(dateOnly(s.entry_date))}</TableCell>
+                            <TableCell className="font-figure">
+                              {r.expectedReturn > 0 ? (
+                                <>
+                                  {shortDate.format(dateOnly(r.exitDate))} <span className="text-muted-foreground">· {daysLabel(r.h)}</span>
+                                </>
+                              ) : (
+                                <span className="inline-flex items-center gap-1">
+                                  No edge
+                                  <Info title="No edge" side="bottom" className="relative z-10">
+                                    The least-bad structure is still shown, but every combination of expiry, strikes and holding period is expected to lose after costs.
+                                  </Info>
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="font-figure">{expiryDate.format(dateOnly(best.expiry))}</TableCell>
+                            <TableCell>{legsLabel(best.legs)}</TableCell>
+                            <TableCell className="text-right font-figure">${Math.round(r.entryCost * 100).toLocaleString("en-US")}</TableCell>
+                            <TableCell className={cn("text-right font-figure", sign(r.expectedReturn))}>{formatSignedPct(r.expectedReturn, 0)}</TableCell>
+                            <TableCell className="text-right font-figure">{formatPct(r.probProfit, 0)}</TableCell>
+                            <TableCell className="text-right font-figure">{formatSignedPct(r.p10, 0)} to {formatSignedPct(r.p90, 0)}</TableCell>
+                          </>
                         )}
-                        <TableCell>
-                          <span className="font-figure">
-                            {shortDate.format(dateOnly(t.entry_date))} → {t.exit_reason === "next report" && t.next_report_estimated && "≈"}
-                            {shortDate.format(dateOnly(t.exit_date))}
-                          </span>
-                          <div className="text-xs text-muted-foreground">{t.exit_reason}</div>
-                        </TableCell>
-                        <TableCell title={gap ? (t.note ?? undefined) : [t.contract, t.delta !== null && `delta ${t.delta.toFixed(2)}`].filter(Boolean).join(" · ")}>
-                          {gap || t.expiry === null || t.strike === null ? (
-                            DASH
-                          ) : (
-                            <span className="font-figure">
-                              {longDate.format(dateOnly(t.expiry))} · ${t.strike} C
-                            </span>
-                          )}
-                          {!t.liquid && !gap && (
-                            <span className="ml-2 inline-flex items-center gap-0.5 rounded border border-border px-1 text-xs">
-                              thin
-                              <Info title="Thin" side="bottom">
-                                Few contracts trade or the bid-ask gap is wide, so you may not get the quoted price.
-                              </Info>
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell
-                          className="text-right font-figure"
-                          title={gap ? (t.note ?? undefined) : t.last_trade_at ? `Last traded ${shortDate.format(new Date(t.last_trade_at))}, ${timeOf(t.last_trade_at)} ET` : undefined}
-                        >
-                          {gap ? DASH : usd(t.ask)}
-                          {!gap && <div className="text-xs text-muted-foreground">bid {usd(t.bid)}</div>}
-                        </TableCell>
-                        {cell(formatPct(t.iv, 0))}
-                        {cell(t.ask === null ? DASH : `$${Math.round(t.ask * 100).toLocaleString("en-US")}`)}
                       </TableRow>
                     )
                   })}

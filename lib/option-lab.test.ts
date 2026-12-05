@@ -1,0 +1,217 @@
+// Run with: node --test lib/option-lab.test.ts
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import { addSessions, bsPrice, evaluate, holdCurve, search } from "./option-lab.ts"
+import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
+
+const SPOT = 100
+const RATE = 0.04
+const ENTRY = "2026-12-07"
+const flat = Array.from({ length: 61 }, () => 0)
+const setup = (over: Partial<Setup> = {}): Setup => ({
+  spot: SPOT, rate: RATE, entryDate: ENTRY, nextReport: "2027-03-10", daysElapsed: 1, side: "bull", curve: flat, ...over,
+})
+const years = (expiry: string, from = ENTRY) => (Date.parse(expiry) - Date.parse(from)) / 86400000 / 365
+
+function leg(type: OptType, strike: number, qty: 1 | -1, expiry: string, iv = 0.3, halfSpread = 0, spot = SPOT): Leg {
+  const mid = bsPrice(type, spot, strike, RATE, iv, years(expiry))
+  return { type, strike, qty, bid: mid - halfSpread, ask: mid + halfSpread, iv }
+}
+
+function rng(seed: number) {
+  let s = seed
+  return () => ((s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296)
+}
+
+test("Black-Scholes put-call parity", () => {
+  for (const [S, K, r, sigma, tau] of [[100, 100, 0.04, 0.3, 0.5], [50, 70, 0.01, 0.8, 2], [200, 150, 0.06, 0.15, 0.05]]) {
+    const parity = bsPrice("C", S, K, r, sigma, tau) - bsPrice("P", S, K, r, sigma, tau)
+    assert.ok(Math.abs(parity - (S - K * Math.exp(-r * tau))) < 1e-9)
+  }
+})
+
+test("martingale: E[exit mid] equals V0 grown at the rate with no risk premium, drift or spread", () => {
+  for (const [expiry, h] of [["2027-12-17", 10], ["2027-01-21", 20]] as const) {
+    const structures: Record<string, Leg[]> = {
+      call: [leg("C", 100, 1, expiry)],
+      put: [leg("P", 100, 1, expiry)],
+      "call spread": [leg("C", 100, 1, expiry), leg("C", 110, -1, expiry)],
+      "put spread": [leg("P", 100, 1, expiry), leg("P", 90, -1, expiry)],
+    }
+    for (const [name, legs] of Object.entries(structures)) {
+      const r = evaluate(setup(), legs, expiry, h, { rvRatio: 1, erp: 0 })
+      const t = years(addSessions(ENTRY, h))
+      const exitMid = r.net + r.entryCost
+      assert.ok(Math.abs(exitMid / (r.mid * Math.exp(RATE * t)) - 1) < 0.005, `${name} ${expiry}`)
+    }
+  }
+})
+
+test("decomposition sums to net for random inputs", () => {
+  const rand = rng(7)
+  for (let n = 0; n < 200; n++) {
+    const spot = 20 + rand() * 200
+    const expiry = ["2027-03-19", "2027-06-18", "2027-09-17"][Math.floor(rand() * 3)]
+    const type: OptType = rand() < 0.5 ? "C" : "P"
+    const K = spot * (0.85 + rand() * 0.3)
+    const iv = 0.15 + rand() * 0.6
+    const hs = rand() * 0.2
+    const legs = [leg(type, K, 1, expiry, iv, hs, spot)]
+    if (rand() < 0.5) legs.push(leg(type, K * (type === "C" ? 1.1 : 0.9), -1, expiry, iv * 0.95, hs, spot))
+    const curve = flat.map((_, d) => (rand() - 0.3) * 0.002 * d)
+    const s = setup({ spot, curve })
+    const h = 1 + Math.floor(rand() * 30)
+    const a = { rvRatio: 0.6 + rand() * 0.6, erp: rand() * 0.1, hedgeMarket: rand() < 0.5 }
+    const r = evaluate(s, legs, expiry, h, a)
+    const total = r.parts.carry + r.parts.cash + r.parts.market + r.parts.drift + r.parts.costs
+    assert.ok(Math.abs(total - r.net) < 1e-9)
+    if (a.hedgeMarket) assert.equal(r.parts.market, 0)
+  }
+})
+
+test("a vertical's exit value stays between 0 and the strike width", () => {
+  const expiry = "2027-03-19"
+  const curve = flat.map((_, d) => 0.004 * d)
+  const cases: [Leg[], number, Setup][] = [
+    [[leg("C", 100, 1, expiry, 0.35, 0.05), leg("C", 115, -1, expiry, 0.33, 0.05)], 15, setup({ curve })],
+    [[leg("P", 100, 1, expiry, 0.35, 0.05), leg("P", 85, -1, expiry, 0.33, 0.05)], 15, setup({ curve, side: "bear" })],
+  ]
+  for (const [legs, width, s] of cases) {
+    for (const h of [1, 5, 20, 40]) {
+      const r = evaluate(s, legs, expiry, h)
+      const hs = r.entryCost - r.mid
+      const values = [r.p10, r.p50, r.p90].map((p) => r.entryCost * (1 + p) + hs)
+      values.push(r.net + r.mid + 2 * hs)
+      for (const v of values) assert.ok(v >= -1e-9 && v <= width + 1e-9, `${v} outside [0, ${width}]`)
+    }
+  }
+})
+
+test("holdCurve respects nextReport, expiry minus 5 sessions and day 60", () => {
+  const legsFor = (expiry: string) => [leg("C", 100, 1, expiry)]
+  const check = (s: Setup, expiry: string, maxH: number) => {
+    const curve = holdCurve(s, legsFor(expiry), expiry)
+    for (const r of curve) {
+      assert.ok(s.daysElapsed + r.h <= 60)
+      assert.ok(r.exitDate <= addSessions(s.nextReport, -1))
+      assert.ok(r.exitDate <= addSessions(expiry, -5))
+    }
+    assert.equal(Math.max(...curve.map((r) => r.h)), maxH)
+    assert.equal(curve.filter((r) => r.optimal).length, 1)
+  }
+  check(setup({ daysElapsed: 50 }), "2027-12-17", 10)
+  check(setup({ nextReport: "2026-12-21" }), "2027-12-17", 7)
+  check(setup(), "2027-01-15", 20)
+})
+
+test("a steep positive curve gives the bull drift term a plus sign and the bear a minus sign", () => {
+  const expiry = "2027-03-19"
+  const curve = flat.map((_, d) => 0.002 * d)
+  const bull = evaluate(setup({ curve }), [leg("C", 100, 1, expiry)], expiry, 20)
+  const bear = evaluate(setup({ curve, side: "bear" }), [leg("P", 100, 1, expiry)], expiry, 20)
+  assert.ok(bull.parts.drift > 0)
+  assert.ok(bear.parts.drift < 0)
+})
+
+function chain(expiry: string, bad: Partial<Quote> = {}, badStrike = 100): Quote[] {
+  return [90, 95, 100, 105, 110, 115].map((strike) => {
+    const mid = bsPrice("C", SPOT, strike, RATE, 0.3, years(expiry))
+    const q = { expiry, type: "C" as const, strike, bid: mid * 0.97, ask: mid * 1.03, iv: 0.3, openInterest: 500, volume: 50 }
+    return strike === badStrike ? { ...q, ...bad } : q
+  })
+}
+
+test("illiquid quotes are excluded", () => {
+  const expiry = "2027-03-19"
+  const used = (bad: Partial<Quote>) =>
+    new Set(search(setup(), chain(expiry, bad)).flatMap((c) => c.legs.map((l) => l.strike)))
+  assert.ok(used({}).has(100))
+  for (const bad of [{ openInterest: 10 }, { bid: 0 }, { iv: 0 }, { ask: 1, bid: 2 }, { ask: 40 }]) {
+    assert.ok(!used(bad).has(100), JSON.stringify(bad))
+  }
+  assert.equal(search(setup(), chain(expiry).map((q) => ({ ...q, openInterest: 1 }))).length, 0)
+})
+
+test("addSessions skips weekends and holidays", () => {
+  assert.equal(addSessions("2026-12-04", 1), "2026-12-07")
+  assert.equal(addSessions("2026-12-24", 1), "2026-12-28")
+  assert.equal(addSessions("2026-11-25", 1), "2026-11-27")
+  assert.equal(addSessions("2026-07-02", 1), "2026-07-06")
+  assert.equal(addSessions("2026-12-07", -1), "2026-12-04")
+  assert.equal(addSessions("2026-12-07", 0), "2026-12-07")
+})
+
+test("search ranks candidates and covers singles and verticals", () => {
+  const expiries = ["2027-01-15", "2027-03-19"]
+  const quotes = expiries.flatMap((e) => chain(e))
+  const found = search(setup(), quotes)
+  assert.ok(found.length > 0)
+  assert.ok(found.some((c) => c.structure === "call") && found.some((c) => c.structure === "call spread"))
+  for (let i = 1; i < found.length; i++) assert.ok(found[i - 1].best.expectedReturn >= found[i].best.expectedReturn)
+  for (const c of found) assert.ok(c.best.optimal && c.curve.includes(c.best))
+})
+
+test("timing: 200 setups x 8 expiries search in under 3 seconds", () => {
+  const expiries = ["2026-12-18", "2027-01-15", "2027-02-19", "2027-03-19", "2027-04-16", "2027-06-18", "2027-09-17", "2027-12-17"]
+  const strikes = Array.from({ length: 25 }, (_, i) => 70 + 2.5 * i)
+  const quotes: Quote[] = []
+  for (const expiry of expiries) {
+    for (const type of ["C", "P"] as const) {
+      for (const strike of strikes) {
+        const iv = 0.3 + 0.002 * Math.abs(strike - SPOT)
+        const mid = bsPrice(type, SPOT, strike, RATE, iv, years(expiry))
+        quotes.push({ expiry, type, strike, bid: mid * 0.98, ask: mid * 1.02, iv, openInterest: 500, volume: 20 })
+      }
+    }
+  }
+  const curve = flat.map((_, d) => 0.0015 * d)
+  const setups = Array.from({ length: 200 }, (_, i) => setup({ curve, side: i % 2 ? "bear" : "bull" }))
+  const start = performance.now()
+  let candidates = 0
+  for (const s of setups) candidates += search(s, quotes).length
+  const ms = performance.now() - start
+  console.log(`option-lab search: ${setups.length} setups, ${candidates} candidates, ${ms.toFixed(0)} ms`)
+  assert.ok(candidates > 0)
+  assert.ok(ms < 3000)
+})
+
+test("a quantile never reports a loss beyond the cost", () => {
+  const expiry = "2027-01-15"
+  const r = evaluate(setup(), [leg("C", 140, 1, expiry, 0.3, 0.05)], expiry, 5)
+  assert.ok(r.p10 >= -1 && r.p50 >= -1)
+})
+
+test("probProfit of a zero-cost call matches the lognormal tail beyond the break-even price", () => {
+  const expiry = "2027-01-15"
+  const iv = 0.3
+  const call = leg("C", 100, 1, expiry, iv)
+  const h = 5
+  const r = evaluate(setup(), [call], expiry, h, { rvRatio: 1, hedgeMarket: true })
+  const tau = (Date.parse(expiry) - Date.parse(r.exitDate)) / 86400000 / 365
+  let lo = 50
+  let hi = 300
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo + hi) / 2
+    if (bsPrice("C", mid, 100, RATE, iv, tau) < r.entryCost) lo = mid
+    else hi = mid
+  }
+  // mu = r: ln S_T ~ N(ln S + r t - s^2 / 2, s^2), t in trading years as the engine uses.
+  const t = h / 252
+  const s = iv * Math.sqrt(t)
+  const zStar = (Math.log(lo / SPOT) - (RATE * t - (s * s) / 2)) / s
+  let tail = 0
+  for (let x = zStar; x < 10; x += 1e-4) tail += (Math.exp(-((x + 5e-5) * (x + 5e-5)) / 2) / Math.sqrt(2 * Math.PI)) * 1e-4
+  assert.ok(Math.abs(r.probProfit - tail) < 2e-3, `${r.probProfit} vs ${tail}`)
+})
+
+test("search drops a spread whose delta has the wrong sign for its side", () => {
+  const expiry = "2027-03-19"
+  const quote = (strike: number, iv: number): Quote => {
+    const mid = bsPrice("C", SPOT, strike, RATE, iv, years(expiry))
+    return { expiry, type: "C", strike, bid: mid, ask: mid, iv, openInterest: 500, volume: 1 }
+  }
+  const spreads = (quotes: Quote[]) => search(setup(), quotes).filter((c) => c.legs.length > 1)
+  assert.ok(spreads([quote(100, 0.3), quote(110, 0.3)]).length > 0)
+  assert.equal(spreads([quote(100, 0.3), quote(110, 2)]).length, 0)
+})

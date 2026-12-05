@@ -67,7 +67,7 @@ def fundamentals() -> dict:
 
 def _refresh_warehouse() -> dict:
     started = time.monotonic()
-    drift_error = trades_error = None
+    drift_error = setups_error = None
     with dw.connect() as conn:
         summary = dw.refresh(conn)
         # Isolated: a drift failure must not lose the committed warehouse refresh or the frontier.
@@ -77,10 +77,10 @@ def _refresh_warehouse() -> dict:
             log.exception("drift refresh raised")
             drift_error = f"drift: {type(exc).__name__}"
         try:
-            summary["drift_trades"] = drift.snapshot_trades(conn)
+            summary["drift_setups"] = drift.snapshot_setups(conn)
         except Exception as exc:  # noqa: BLE001 - recorded as a partial run
-            log.exception("drift trades raised")
-            trades_error = f"drift trades: {type(exc).__name__}"
+            log.exception("drift setups raised")
+            setups_error = f"drift setups: {type(exc).__name__}"
     stocks = summary.get("stocks") or 0
     return {
         **summary,
@@ -90,7 +90,7 @@ def _refresh_warehouse() -> dict:
         "rows_fetched": 0,
         "rows_upserted": stocks,
         "duration_seconds": round(time.monotonic() - started, 1),
-        "errors": [e for e in (drift_error, trades_error) if e],
+        "errors": [e for e in (drift_error, setups_error) if e],
     }
 
 

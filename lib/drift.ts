@@ -28,39 +28,38 @@ export type LatestDrift = {
   days_elapsed: number
 }
 
-/** One top-fifth setup still inside its drift window, with the call option that expresses it; option fields are null when `note` says why. */
-export type DriftTrade = {
+/** [expiry, type, strike, bid, ask, iv, open_interest, volume]; iv, open interest and volume are null when Yahoo gives none. */
+export type ChainTuple = [string, "C" | "P", number, number, number, number | null, number | null, number | null]
+
+/** One top- or bottom-fifth setup still inside its drift window, with its side's option quotes; `chain` is null when `note` says why. */
+export type DriftSetup = {
   ticker: string
   report_date: string
-  /** 9 or 10; absent until the backend adds the column. */
-  decile?: number
-  surprise: number
+  decile: 1 | 2 | 9 | 10
+  side: "bull" | "bear"
+  surprise: number | null
   days_elapsed: number
-  drift_to_date: number
-  expected_drift: number
+  drift_to_date: number | null
   entry_date: string
-  exit_date: string
-  exit_reason: "day 60" | "next report"
-  next_report: string | null
+  next_report: string
   next_report_estimated: boolean
-  spot: number
+  spot: number | null
   spot_at: string | null
-  contract: string | null
-  expiry: string | null
-  strike: number | null
-  bid: number | null
-  ask: number | null
-  mid: number | null
-  iv: number | null
-  delta: number | null
-  open_interest: number | null
-  volume: number | null
-  last_trade_at: string | null
-  breakeven_move: number | null
-  modelled_return: number | null
-  liquid: boolean
+  rate: number | null
+  chain: ChainTuple[] | null
   note: string | null
   fetched_at: string
+}
+
+/** A fifth's mean return against the average reporting stock in the same quarter, `horizon` days after day +1. */
+export type DriftSide = {
+  side: "top" | "bottom"
+  horizon: 5 | 20 | 60
+  excess: number
+  t_stat: number
+  share_above: number
+  quarters: number
+  events: number
 }
 
 /** The columns the "who is drifting now" chart needs from `drift_latest`. */
@@ -72,12 +71,17 @@ export type DriftRecent = Pick<
 const next = { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] }
 
 /** Null when Supabase is unconfigured, unreachable, or the study views are empty. */
-export async function loadDriftStudy(): Promise<{ curve: DriftCurvePoint[]; spread: DriftSpread[] } | null> {
-  const [curve, spread] = await Promise.all([
+export async function loadDriftStudy(): Promise<{
+  curve: DriftCurvePoint[]
+  spread: DriftSpread[]
+  sides: DriftSide[]
+} | null> {
+  const [curve, spread, sides] = await Promise.all([
     selectRows<DriftCurvePoint>("drift_curve", "select=*&order=decile,day", next),
     selectRows<DriftSpread>("drift_spread", "select=*&order=horizon", next),
+    selectRows<DriftSide>("drift_sides", "select=*&order=side,horizon", next),
   ])
-  return curve?.length && spread?.length ? { curve, spread } : null
+  return curve?.length && spread?.length ? { curve, spread, sides: sides ?? [] } : null
 }
 
 export async function loadLatestDrift(ticker: string): Promise<LatestDrift | null> {
@@ -89,9 +93,10 @@ export async function loadLatestDrift(ticker: string): Promise<LatestDrift | nul
   return rows?.[0] ?? null
 }
 
-/** Empty when Supabase is unconfigured or the `drift_trades` view is missing or empty. */
-export async function loadDriftTrades(): Promise<DriftTrade[]> {
-  return (await selectRows<DriftTrade>("drift_trades", "select=*&order=expected_drift.desc", next)) ?? []
+/** Empty when Supabase is unconfigured or the `drift_setups` view is missing or empty. */
+export async function loadDriftSetups(ticker?: string): Promise<DriftSetup[]> {
+  const filter = ticker ? `&ticker=eq.${encodeURIComponent(ticker)}` : ""
+  return (await selectRows<DriftSetup>("drift_setups", `select=*&order=ticker${filter}`, next)) ?? []
 }
 
 /** Top- and bottom-fifth announcements still inside their 60-session window. */
