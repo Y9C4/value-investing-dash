@@ -1,5 +1,6 @@
 "use client"
 
+import { Fragment } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -21,8 +22,14 @@ const NAV = [
   { href: "/screener", label: "Stock screener", hint: "Rank and filter the S&P 500", icon: RiFilter3Line },
   { href: "/portfolio", label: "Portfolio optimiser", hint: "Build a mix from your picks", icon: RiPieChartLine },
   { href: "/research", label: "Backtest results", hint: "How well the ranking worked", icon: RiFlaskLine },
-  { href: "/drift", label: "Earnings drift", hint: "Do prices keep moving after results", icon: RiLineChartLine },
+  { href: "/anomalies", label: "Anomalies", hint: "Trade ideas from market anomalies", icon: RiLineChartLine },
   { href: "/methodology", label: "Methodology", hint: "Models and assumptions", icon: RiInformationLine },
+]
+
+const ANOMALY_NAV = [
+  { href: "/anomalies", label: "Today", match: (p: string) => p === "/anomalies" || p.startsWith("/anomalies/earnings-drift") },
+  { href: "/anomalies/journal", label: "Journal", match: (p: string) => p.startsWith("/anomalies/journal") },
+  { href: "/anomalies/research", label: "Research", match: (p: string) => p.startsWith("/anomalies/research") },
 ]
 
 /** `/` would prefix-match every route, so it is matched exactly. */
@@ -77,24 +84,48 @@ export function AppShell({
         >
           {NAV.map(({ href, label, hint, icon: Icon }) => {
             const active = isActive(pathname, href)
+            // The sub-items carry the highlight, so the parent only darkens.
+            const expanded = active && href === "/anomalies"
             return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 transition-colors lg:gap-3 lg:px-3 lg:py-2",
-                  active
-                    ? "bg-sidebar-accent text-foreground"
-                    : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
-                )}
-              >
-                <Icon className={cn("size-4 shrink-0", active && "text-primary")} />
-                <span className="flex flex-col">
-                  <span className="text-sm font-medium whitespace-nowrap">{label}</span>
-                  <span className="hidden text-xs text-muted-foreground lg:block">{hint}</span>
-                </span>
-              </Link>
+              <Fragment key={href}>
+                <Link
+                  href={href}
+                  aria-current={active && !expanded ? "page" : undefined}
+                  className={cn(
+                    "flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 transition-colors lg:gap-3 lg:px-3 lg:py-2",
+                    expanded
+                      ? "text-foreground"
+                      : active
+                        ? "bg-sidebar-accent text-foreground"
+                        : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                  )}
+                >
+                  <Icon className={cn("size-4 shrink-0", active && "text-primary")} />
+                  <span className="flex flex-col">
+                    <span className="text-sm font-medium whitespace-nowrap">{label}</span>
+                    <span className="hidden text-xs text-muted-foreground lg:block">{hint}</span>
+                  </span>
+                </Link>
+                {expanded &&
+                  ANOMALY_NAV.map((item) => {
+                    const here = item.match(pathname)
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        aria-current={here ? "page" : undefined}
+                        className={cn(
+                          "shrink-0 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap transition-colors lg:ml-6 lg:py-1.5",
+                          here
+                            ? "bg-sidebar-accent font-medium text-foreground"
+                            : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                        )}
+                      >
+                        {item.label}
+                      </Link>
+                    )
+                  })}
+              </Fragment>
             )
           })}
         </nav>

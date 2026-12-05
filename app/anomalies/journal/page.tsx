@@ -1,6 +1,5 @@
 import Link from "next/link"
 
-import { DriftTabs } from "@/components/drift-tabs"
 import { Info } from "@/components/info"
 import { JournalForm } from "@/components/journal-form"
 import { ExpectedVsRealised, type ReturnDot } from "@/components/journal-charts"
@@ -8,20 +7,18 @@ import { signClass, todayIso, tradeLabel } from "@/components/journal-format"
 import { fmtDate, usd } from "@/components/trade-format"
 import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { loadCalibration, loadJournal, loadJournalMarks, type DriftCalibrationRow, type DriftJournalMark } from "@/lib/drift"
+import { loadJournal, loadJournalMarks, type DriftJournalMark } from "@/lib/drift"
 import { daysBetween, pnlToDate } from "@/lib/journal-greeks"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 import { isDataPageEnabled } from "@/lib/market-data-service"
-import { addSessions, DEFAULTS } from "@/lib/option-lab"
+import { anomalyName } from "@/lib/anomalies"
+import { addSessions } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
-  title: "Drift trade journal",
-  description: "Paper trades from the live setups page and trades logged by hand, marked to market daily against what the model expected.",
+  title: "Anomaly trade journal",
+  description: "Paper trades from the Today page and trades logged by hand, marked to market daily against what the model expected.",
 }
-
-const IV_BUCKETS = ["0", "1", "2-3", "4-7", "8-14", "15-30", "31+"]
-const bucketLabel = (b: string) => (b === "0" || b === "1" ? `Day ${b}` : `Days ${b}`)
 
 function Th({ label, info, className }: { label: string; info: React.ReactNode; className?: string }) {
   return (
@@ -34,61 +31,8 @@ function Th({ label, info, className }: { label: string; info: React.ReactNode; 
   )
 }
 
-function Calibration({ rows }: { rows: DriftCalibrationRow[] }) {
-  const ratio = rows.find((r) => r.metric === "rv_iv_ratio")
-  const changes = IV_BUCKETS.flatMap((b) => rows.find((r) => r.metric === "iv_change" && r.bucket === b) ?? [])
-  const collecting = !ratio?.n && changes.every((c) => !c.n)
-  return (
-    <Panel>
-      <PanelHeader>
-        <PanelTitle>
-          Calibration
-          <Info title="Calibration" side="bottom">
-            Checks the model&rsquo;s two volatility assumptions against what the market then did, from the daily at-the-money implied volatility the snapshot keeps. Realised over implied is the stock&rsquo;s volatility over the next 20 sessions divided by the implied volatility at 20 to 60 days to expiry. IV change is the median day-over-day move in that implied volatility, in vol points, by days since the report.
-          </Info>
-        </PanelTitle>
-        <PanelMeta>{collecting ? "collecting since 5 Dec 2026" : "median, with sample size"}</PanelMeta>
-      </PanelHeader>
-      {collecting ? (
-        <PanelBody className="text-sm text-muted-foreground">
-          Collecting since 5 Dec 2026. The numbers appear after 20 sessions of history.
-        </PanelBody>
-      ) : (
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Measure</TableHead>
-                <TableHead className="text-right">n</TableHead>
-                <TableHead className="text-right">Median</TableHead>
-                <TableHead className="text-right">Model assumes</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow>
-                <TableCell>Realised / implied volatility</TableCell>
-                <TableCell className="text-right font-figure text-muted-foreground">{ratio?.n ?? 0}</TableCell>
-                <TableCell className="text-right font-figure">{ratio?.median == null ? DASH : ratio.median.toFixed(2)}</TableCell>
-                <TableCell className="text-right font-figure text-muted-foreground">{DEFAULTS.rvRatio.toFixed(2)}</TableCell>
-              </TableRow>
-              {changes.map((c) => (
-                <TableRow key={c.bucket}>
-                  <TableCell>IV change, {bucketLabel(c.bucket).toLowerCase()} after the report</TableCell>
-                  <TableCell className="text-right font-figure text-muted-foreground">{c.n}</TableCell>
-                  <TableCell className="text-right font-figure">{c.median == null ? DASH : `${c.median > 0 ? "+" : ""}${(c.median * 100).toFixed(1)} pts`}</TableCell>
-                  <TableCell className="text-right font-figure text-muted-foreground">{DEFAULTS.ivShift > 0 ? "+" : ""}{DEFAULTS.ivShift} pts</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
-    </Panel>
-  )
-}
-
 export default async function DriftJournalPage() {
-  const [rows, allMarks, calibration] = await Promise.all([loadJournal(), loadJournalMarks(), loadCalibration()])
+  const [rows, allMarks] = await Promise.all([loadJournal(), loadJournalMarks()])
   const latest = new Map<number, DriftJournalMark>()
   for (const m of allMarks) latest.set(m.journal_id, m)
   const today = todayIso()
@@ -120,13 +64,12 @@ export default async function DriftJournalPage() {
 
   return (
     <div className="flex flex-col gap-6 px-6 py-6 lg:px-10">
-      <DriftTabs active="journal" />
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 className="font-heading text-2xl leading-snug">Drift trade journal</h2>
+        <h2 className="font-heading text-2xl leading-snug">Trade journal</h2>
         <span className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
           Illustration, not advice
           <Info title="Illustration, not advice" side="bottom">
-            Paper trades the live setups page recommended, filled at the ask and bid and marked from delayed Yahoo quotes. Not a record of real fills.
+            Paper trades the Today page recommended, filled at the ask and bid and marked from delayed Yahoo quotes. Not a record of real fills.
           </Info>
         </span>
       </header>
@@ -176,7 +119,8 @@ export default async function DriftJournalPage() {
             <Table className="[&_td]:px-2 [&_th]:px-2">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <Th label="Stock" info="Paper trades come from the live setups page; manual ones you logged yourself. Click a row for the write-up." />
+                  <Th label="Stock" info="Paper trades come from the Today page; manual ones you logged yourself. Click a row for the write-up." />
+                  <TableHead>Type</TableHead>
                   <TableHead>Side</TableHead>
                   <TableHead>Trade</TableHead>
                   <TableHead>Opened</TableHead>
@@ -191,11 +135,12 @@ export default async function DriftJournalPage() {
                 {items.map(({ row, pnl, days }) => (
                   <TableRow key={row.id} className="relative">
                     <TableCell>
-                      <Link href={`/drift/journal/${row.id}`} className="font-medium text-foreground after:absolute after:inset-0 hover:underline">
+                      <Link href={`/anomalies/journal/${row.id}`} className="font-medium text-foreground after:absolute after:inset-0 hover:underline">
                         {row.ticker}
                       </Link>
                       <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">{row.source}</span>
                     </TableCell>
+                    <TableCell>{anomalyName(row.anomaly)}</TableCell>
                     <TableCell className="capitalize">{row.side === "bull" ? "Bullish" : "Bearish"}</TableCell>
                     <TableCell className="min-w-44 whitespace-normal">{tradeLabel(row)}</TableCell>
                     <TableCell className="font-figure">{fmtDate(row.opened_on)}</TableCell>
@@ -213,8 +158,6 @@ export default async function DriftJournalPage() {
           </div>
         )}
       </Panel>
-
-      <Calibration rows={calibration} />
     </div>
   )
 }

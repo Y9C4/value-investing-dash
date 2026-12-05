@@ -159,7 +159,7 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
   )
 }
 
-export function TradePlan({ ticker, setup, cand, r, ivShift, selKey }: { ticker: string; setup: Setup; cand: Candidate; r: Result; ivShift: number; selKey: string }) {
+export function TradePlan({ ticker, setup, cand, r, ivShift, selKey, sizingClass, ticketClass }: { ticker: string; setup: Setup; cand: Candidate; r: Result; ivShift: number; selKey: string; sizingClass?: string; ticketClass?: string }) {
   const raw = useSyncExternalStore(subscribe, read, () => "")
   const z = useMemo<Sizing>(() => {
     try {
@@ -174,7 +174,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey }: { ticker:
 
   return (
     <>
-      <Panel>
+      <Panel className={sizingClass}>
         <PanelHeader>
           <PanelTitle>
             Position sizing
@@ -203,7 +203,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey }: { ticker:
               </label>
             ))}
           </div>
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-4 xl:grid-cols-2 print:grid-cols-4">
             <Stat label="By position limit" info="Contracts whose capital at risk fits inside the position limit." value={plan.byLimit} />
             <Stat label="By max-loss guide" info="Contracts whose worst case, plus commissions, fits inside the max-loss guide." value={plan.byLoss} />
             <Stat label="Contracts" info="The smaller of the two. Zero means even one contract breaks a rule." value={`${plan.contracts} · ${plan.binding}`} />
@@ -216,7 +216,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey }: { ticker:
         </PanelBody>
       </Panel>
 
-      <Panel>
+      <Panel className={ticketClass}>
         <PanelHeader>
           <PanelTitle>
             Order ticket

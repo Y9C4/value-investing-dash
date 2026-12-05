@@ -1,6 +1,4 @@
-import Link from "next/link"
-
-import { DriftTabs } from "@/components/drift-tabs"
+import { Breadcrumbs } from "@/components/breadcrumbs"
 import { Info } from "@/components/info"
 import { GreeksBars, JournalPayoff, MarksChart, type BarRow } from "@/components/journal-charts"
 import { signClass, tradeLabel } from "@/components/journal-format"
@@ -83,9 +81,8 @@ export function JournalReport({ row, marks, drift }: { row: DriftJournalRow; mar
 
   return (
     <div className="journal-report flex flex-col gap-8 px-6 py-6 lg:px-10 print:gap-5 print:px-0 print:py-0">
-      <DriftTabs active="journal" />
+      <Breadcrumbs items={[{ label: "Anomalies", href: "/anomalies" }, { label: "Journal", href: "/anomalies/journal" }, { label: `#${row.id}` }]} />
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Link href="/drift/journal" className="text-sm text-muted-foreground hover:text-foreground print:hidden">&larr; Journal</Link>
         <h2 className="font-heading text-2xl leading-snug">{row.ticker} <span className="text-muted-foreground">{tradeLabel(row)}</span></h2>
         <span className="rounded border border-border px-1.5 text-xs text-muted-foreground">{row.source}</span>
         <span className="rounded border border-border px-1.5 text-xs text-muted-foreground">{row.status}</span>

@@ -1,6 +1,5 @@
 import Link from "next/link"
 
-import { DriftTabs } from "@/components/drift-tabs"
 import { Info } from "@/components/info"
 import { EventDriftChart } from "@/components/research-charts"
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel"
@@ -12,6 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { ANOMALIES } from "@/lib/anomalies"
 import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
@@ -20,10 +20,13 @@ import { DEFAULTS } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
-  title: "Live drift setups",
+  title: "Anomalies today",
   description:
-    "The best option or spread for each top- or bottom-fifth earnings surprise still inside its 60-day drift window, with when to buy and sell.",
+    "Every live trade setup from the market anomalies we track, with the best option or spread, when to buy and when to sell.",
 }
+
+// Every row is an earnings-drift setup until a second anomaly feeds this list.
+const drift = ANOMALIES.find((a) => a.id === "earnings-drift")!
 
 const ZONE = "America/New_York"
 const WINDOW_DAYS = 60
@@ -45,7 +48,7 @@ const median = (xs: number[]) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
 }
 
-type Search = { side?: string | string[]; kind?: string | string[] }
+type Search = { side?: string | string[]; kind?: string | string[]; type?: string | string[] }
 
 const expiryDate = fmt({ day: "numeric", month: "short", year: "2-digit" })
 
@@ -87,7 +90,9 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const query = await searchParams
   const bear = query.side === "bear"
   const kind = query.kind === "option" || query.kind === "debit" || query.kind === "credit" ? query.kind : "any"
-  const href = (side: boolean, k: string) => `?side=${side ? "bear" : "bull"}&kind=${k}`
+  // Every setup is earnings drift for now, so the chip is the only type to filter on.
+  const type = ANOMALIES.find((a) => a.id === query.type)?.id
+  const href = (side: boolean, k: string, t = type) => `?side=${side ? "bear" : "bull"}&kind=${k}${t ? `&type=${t}` : ""}`
 
   const [all, study, recent] = await Promise.all([loadDriftSetups(), loadDriftStudy(), loadDriftRecent()])
   const rows = all
@@ -127,10 +132,16 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
 
   return (
     <div className="flex flex-col gap-6 px-6 py-6 lg:px-10">
-      <DriftTabs active="setups" />
-
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 className="font-heading text-2xl leading-snug">Live drift setups</h2>
+        <h2 className="font-heading text-2xl leading-snug">Today</h2>
+        <Segmented
+          label="Anomaly type"
+          options={ANOMALIES.map((a) => ({
+            text: `${a.name} · ${all.length}`,
+            href: href(bear, kind, type === a.id ? undefined : a.id),
+            active: !type || type === a.id,
+          }))}
+        />
         <Segmented
           label="Direction"
           options={[
@@ -174,39 +185,6 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
         </span>
       </header>
 
-      {study && (
-        <Panel>
-          <PanelHeader>
-            <PanelTitle>
-              Who is drifting now
-              <Info title="Who is drifting now" side="bottom">
-                Lines show how the biggest beats and misses moved on average after reporting, against the S&amp;P 500; the
-                shaded zone is the first reaction, the rest is the slow drift. Each dot is a stock that reported in the last
-                60 sessions, placed by days since its report and its return so far. Dots above their line are ahead of the
-                average.
-              </Info>
-            </PanelTitle>
-          </PanelHeader>
-          <PanelBody>
-            <EventDriftChart
-              paths={fifthPaths(study.curve)}
-              band={["top", "bottom"]}
-              events={recent.map((r) => ({
-                id: r.ticker,
-                label: r.ticker,
-                href: `/stocks/${encodeURIComponent(r.ticker)}`,
-                day: r.days_elapsed,
-                car: r.reaction + (r.drift_to_date ?? 0),
-                group: r.decile >= 9 ? "top" : "bottom",
-                detail: `Surprise ${formatSignedPct(r.surprise, 1)} of price · ${r.decile >= 9 ? "top" : "bottom"} fifth`,
-              }))}
-              xLabel="Trading days since the report"
-              yLabel="return vs the S&P 500"
-            />
-          </PanelBody>
-        </Panel>
-      )}
-
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">No setups of this kind are open right now. Check back after the next data refresh.</p>
       ) : (
@@ -249,7 +227,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                       <TableRow key={`${s.ticker}-${s.report_date}`} className={cn("relative", (gap || r.expectedReturn <= 0) && "text-muted-foreground")}>
                         <TableCell>
                           <Link
-                            href={`/drift/trades/${encodeURIComponent(s.ticker)}`}
+                            href={drift.setupHref(s.ticker)}
                             title={gap && !untradable ? (s.note ?? "No option fits the model's liquidity filters") : undefined}
                             className="font-medium text-foreground after:absolute after:inset-0 hover:underline"
                           >
@@ -329,6 +307,42 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             </div>
           </Panel>
         </>
+      )}
+
+      {study && (
+        <section aria-labelledby="drift-context" className="flex flex-col gap-3">
+          <h3 id="drift-context" className="font-heading text-xl leading-snug">Earnings drift context</h3>
+          <Panel>
+            <PanelHeader>
+              <PanelTitle>
+                Who is drifting now
+                <Info title="Who is drifting now" side="bottom">
+                  Lines show how the biggest beats and misses moved on average after reporting, against the S&amp;P 500; the
+                  shaded zone is the first reaction, the rest is the slow drift. Each dot is a stock that reported in the last
+                  60 sessions, placed by days since its report and its return so far. Dots above their line are ahead of the
+                  average.
+                </Info>
+              </PanelTitle>
+            </PanelHeader>
+            <PanelBody>
+              <EventDriftChart
+                paths={fifthPaths(study.curve)}
+                band={["top", "bottom"]}
+                events={recent.map((r) => ({
+                  id: r.ticker,
+                  label: r.ticker,
+                  href: `/stocks/${encodeURIComponent(r.ticker)}`,
+                  day: r.days_elapsed,
+                  car: r.reaction + (r.drift_to_date ?? 0),
+                  group: r.decile >= 9 ? "top" : "bottom",
+                  detail: `Surprise ${formatSignedPct(r.surprise, 1)} of price · ${r.decile >= 9 ? "top" : "bottom"} fifth`,
+                }))}
+                xLabel="Trading days since the report"
+                yLabel="return vs the S&P 500"
+              />
+            </PanelBody>
+          </Panel>
+        </section>
       )}
     </div>
   )

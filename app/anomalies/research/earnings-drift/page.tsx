@@ -1,4 +1,4 @@
-import { DriftTabs } from "@/components/drift-tabs"
+import { Breadcrumbs } from "@/components/breadcrumbs"
 import { Info } from "@/components/info"
 import { EventDriftChart } from "@/components/research-charts"
 import { TStat } from "@/components/t-stat"
@@ -16,7 +16,7 @@ import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 
 export const metadata = {
-  title: "Earnings drift",
+  title: "Earnings drift study",
   description:
     "Do stocks keep moving in the direction of an earnings surprise for weeks after the report? The S&P 500 since 2015, by size of surprise.",
 }
@@ -35,7 +35,7 @@ const SIDE_HORIZONS = [5, 20, 60] as const
 const QUINTILES = [1, 2, 3, 4, 5] as const
 const quintileLabel = (q: number) => (q === 1 ? "1 (lowest)" : q === 5 ? "5 (highest)" : String(q))
 
-export default async function DriftPage() {
+export default async function EarningsDriftResearchPage() {
   const [study, double] = await Promise.all([loadDriftStudy(), loadDriftDouble()])
   const byHorizon = (h: number) => study?.spread.find((s) => s.horizon === h)
   const reaction = byHorizon(1)
@@ -72,7 +72,7 @@ export default async function DriftPage() {
 
   return (
     <div className="flex flex-col gap-8 px-6 py-6 lg:px-10">
-      <DriftTabs active="study" />
+      <Breadcrumbs items={[{ label: "Anomalies", href: "/anomalies" }, { label: "Research", href: "/anomalies/research" }, { label: "Earnings drift" }]} />
       <section aria-labelledby="verdict" className="grid gap-x-10 gap-y-6 xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
         <div className="flex flex-col gap-4">
           <h2 id="verdict" className="font-heading text-2xl leading-snug">{verdict}</h2>

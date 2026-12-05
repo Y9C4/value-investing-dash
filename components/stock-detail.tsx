@@ -65,7 +65,7 @@ export function StockDetail({
           <PanelHeader>
             <PanelTitle>Latest earnings</PanelTitle>
             <PanelMeta>
-              <Link href="/drift" className="underline underline-offset-2 hover:text-foreground">
+              <Link href="/anomalies/research/earnings-drift" className="underline underline-offset-2 hover:text-foreground">
                 Earnings drift study
               </Link>
             </PanelMeta>
