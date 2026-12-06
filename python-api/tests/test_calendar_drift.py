@@ -70,7 +70,7 @@ def test_a_missing_report_in_the_20_quarter_window_blocks_the_rank():
 
 def test_windows_is_empty_with_its_columns_when_nothing_joins_and_late_is_not_in_h_a1():
     p = px({"A": np.zeros(59), "B": np.zeros(59)})
-    none = cd.windows(p, cal(58, 57))  # no session after the report: no day +1
+    none = cd.windows(p, cal(59, 57))  # no session after the report: no day +1
     assert none.empty and {"kept", "late", "ret_a1", "ret_a3", "entry_date", "day0"} <= set(none.columns)
     w = cd.windows(p, pd.concat([cal(35, 30), cal(36, 30)], ignore_index=True))
     assert list(w.kept) == [True, False] and not (w.kept & w.late).any()
