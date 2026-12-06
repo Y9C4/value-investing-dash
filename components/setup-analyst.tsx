@@ -404,7 +404,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
                   <PanelTitle>
                     Where decay overtakes drift
                     <Info title="Where decay overtakes drift" side="bottom">
-                      The selected trade&rsquo;s expected return if sold after each number of trading days, split into what drives it. The line is the total. The best exit is where holding one more day stops adding to it: the drift gained no longer covers the time decay. Sources splits it by where the money comes from; Greeks splits it by the position&rsquo;s buy-date delta, gamma, theta and vega.
+                      The selected trade&rsquo;s expected return if sold after each number of trading days, split into what drives it. The line is the total. The best exit is the holding period with the best return per unit of risk, not necessarily the peak of the line. Sources splits it by where the money comes from; Greeks splits it by the position&rsquo;s buy-date delta, gamma, theta and vega.
                     </Info>
                   </PanelTitle>
                   <div className="flex flex-wrap items-center gap-3">

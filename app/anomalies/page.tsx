@@ -102,7 +102,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
       const slot: Slot = choices?.[kind] || null
       return { setup, best: slot && slot !== "untradable" ? slot : undefined, untradable: slot === "untradable", stale: setup.fetched_at !== latest }
     })
-    .sort((a, b) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity))
+    .sort((a, b) => (b.best?.best.score ?? -Infinity) - (a.best?.best.score ?? -Infinity))
 
   const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
   // A setup the latest run could not refresh is shown with its old quotes but is not a current recommendation.
@@ -128,7 +128,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Median holding period",
-      info: "The typical number of trading days between buying and the sell-on date, over only the setups with an edge: those whose best trade has a positive expected return.",
+      info: "The typical number of trading days between buying and the sell-on date, over only the setups with an edge: those whose best trade still earns above zero at the cautious end of its 95% interval.",
       value: holdDays === null ? DASH : daysLabel(holdDays),
     },
   ]
@@ -212,7 +212,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     <Th label="Stock" info={`The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.`} />
                     <Th label="Day" info="Trading sessions since the report, out of the 60-session drift window." />
                     <Th label="Buy by" info="The next session after the latest price data. The model prices the trade as bought then, at the ask." />
-                    <Th label="Sell on" info="Where an extra day's expected drift stops paying for that day's time decay. The number is trading days held. It is never later than the session before the next report. No edge means no holding period is expected to profit." />
+                    <Th label="Sell on" info="The holding period with the best return per unit of risk: expected return over its standard deviation and the square root of the sessions held. The number is trading days held. It is never later than the session before the next report. No edge means no holding period earns after costs, even with the drift at the cautious end." />
                     <Th label="Expiry" info="When the option or spread expires. The model keeps at least a week of life after the sell date, clear of the final-week decay." />
                     <Th label="Trade" info="The recommended trade for this setup: the best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. A marker flags a wide market. If no trade passes, the row says so." />
                     <Th label="Cost" className="text-right" info="Net amount per share times 100, since one contract covers 100 shares, at the ask for what you buy and the bid for what you sell. A debit is the cost; a credit (shown with cr) is money received." />

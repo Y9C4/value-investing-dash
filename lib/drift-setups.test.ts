@@ -89,6 +89,7 @@ test("the row's drift standard errors reach the engine and each choice carries i
   assert.ok(choice && choice !== "untradable" && typeof choice.cautiousReturn === "number")
   const none = chooseTrades({ ...row, days_elapsed: 1 }, long)?.any
   assert.ok(none && none !== "untradable" && none.cautiousReturn === null)
+  assert.ok(typeof choice.best.score === "number" && Number.isFinite(choice.best.score))
 })
 
 test("the stock's beta goes to the engine, and a missing one stays null", () => {

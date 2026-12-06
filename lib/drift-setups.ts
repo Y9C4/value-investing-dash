@@ -77,7 +77,7 @@ export type Choice = {
   structure: Structure
   expiry: string
   legs: Leg[]
-  best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
+  best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "score" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
   /** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
   cautiousReturn: number | null
 }
@@ -99,9 +99,9 @@ export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Rec
       const ranked = candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind)
       const pick = pickRecommended(ranked)
       if (!pick) return [kind, ranked.length ? "untradable" : null]
-      const { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity } = pick.best
+      const { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity } = pick.best
       const cautious = cautiousReturn(input.setup, pick, assumptions)
-      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity }, cautiousReturn: cautious }]
+      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity }, cautiousReturn: cautious }]
     }),
   ) as Record<TradeKind, Slot>
 }
