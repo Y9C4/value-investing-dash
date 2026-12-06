@@ -1,5 +1,5 @@
--- Per-stock realised over implied volatility, shrunk toward the pooled mean. Empty until enough reports
--- have implied-vol history, so the model's flat default applies until then.
+-- Per-stock realised over implied volatility, shrunk toward the pooled mean (all the way for a stock with no
+-- observations). Empty until enough reports have implied-vol history, so the flat default applies until then.
 
 create materialized view drift.vol_ratio as
 with spec as (
@@ -47,11 +47,12 @@ tau as (
   select greatest(var_samp(per.m) - avg(pool.sigma2 / per.n), 0) as tau2
   from per cross join pool
 )
-select per.ticker, per.n::int as n,
-       exp(case when tau.tau2 = 0 then pool.mu
+select t.ticker, coalesce(per.n, 0)::int as n,
+       exp(case when per.n is null or tau.tau2 = 0 then pool.mu
                 else (tau.tau2 / (tau.tau2 + pool.sigma2 / per.n)) * per.m
                      + (1 - tau.tau2 / (tau.tau2 + pool.sigma2 / per.n)) * pool.mu end) as ratio
-from per
+from (select distinct ticker from drift.events) t
+left join per on per.ticker = t.ticker
 cross join pool
 cross join tau
 cross join spec
@@ -60,7 +61,7 @@ where pool.total >= spec.min_observations and tau.tau2 is not null and pool.sigm
 create unique index vol_ratio_idx on drift.vol_ratio (ticker);
 
 comment on materialized view drift.vol_ratio is
-  'Per stock, the ratio of realised volatility (20 sessions after the first IV reading within 5 days of the report) to ATM implied volatility, shrunk toward the pooled mean by empirical Bayes. Empty until 200 observations.';
+  'Per stock, the ratio of realised volatility (20 sessions after the first IV reading within 5 days of the report) to ATM implied volatility, shrunk toward the pooled mean by empirical Bayes; a stock with no observations gets the pooled mean. Empty until 200 observations.';
 
 create view public.drift_vol_ratio
 with (security_invoker = true) as
