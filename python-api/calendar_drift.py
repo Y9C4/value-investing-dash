@@ -5,6 +5,7 @@ Abnormal return = a stock's return minus the equal-weighted universe mean that d
 
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 
@@ -25,10 +26,12 @@ def benchmark(px: pd.DataFrame) -> pd.DataFrame:
     return px.assign(car=px.ar.fillna(0).groupby(px.ticker).cumsum())
 
 
-def calendar(earnings: pd.DataFrame) -> pd.DataFrame:
+def calendar(earnings: pd.DataFrame, keep_missing: bool = False) -> pd.DataFrame:
     """Per report with EPS: `expected` (the report four back + 364 days, only if 300-430 days back, as drift.double_events)
-    and `rank`, the year-ago EPS's place among the previous 20 quarters' EPS (0-1, ties split), known before the report."""
-    e = earnings.dropna(subset=["reported_eps"]).sort_values(["ticker", "report_date"]).reset_index(drop=True)
+    and `rank`, the year-ago EPS's place among the previous 20 quarters' EPS (0-1, ties split), known before the report.
+
+    Reports without EPS are dropped unless `keep_missing` (extended history: H-A1/H-A3 need dates only, the rank then needs 20 EPS)."""
+    e = (earnings if keep_missing else earnings.dropna(subset=["reported_eps"])).sort_values(["ticker", "report_date"]).reset_index(drop=True)
     g = e.groupby("ticker")
     back4 = g.report_date.shift(4)
     e["expected"] = (back4 + pd.Timedelta(days=364)).where((e.report_date - back4).dt.days.between(300, 430))
@@ -148,14 +151,18 @@ def check(cal: pd.DataFrame, w: pd.DataFrame, cuts: dict) -> list[str]:
     return f
 
 
-def load(conn) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """prices (in-universe plus ^GSPC, which abnormal_returns needs), earnings."""
+def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """prices (in-universe plus ^GSPC, which abnormal_returns needs), earnings; with `extend`, pre-2015 history.py data is spliced in."""
     uni = "(select ticker from raw.company_profile where in_universe)"
     px = pd.DataFrame(dw.query(conn, f"select ticker, date, close, adj_close from raw.daily_prices"
                                      f" where ticker = '{ed.BENCH}' or ticker in {uni}"), columns=["ticker", "date", "close", "adj_close"])
     er = pd.DataFrame(dw.query(conn, f"select ticker, report_date, reported_eps from raw.earnings where ticker in {uni}"),
                       columns=["ticker", "report_date", "reported_eps"])
     px["date"], er["report_date"] = pd.to_datetime(px.date), pd.to_datetime(er.report_date)
+    if extend:
+        import history
+
+        px, er = history.splice_prices(px, history.root()), history.splice_earnings(er, history.root())
     return px, er
 
 
@@ -164,18 +171,21 @@ def _row(label: str, s: tuple, sign: int, calendar_time: bool = False) -> str:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--extend", action="store_true", help="splice in the pre-2015 history.py prices and Item 2.02 dates (EPS from XBRL)")
+    args = ap.parse_args()
     start = time.monotonic()
     with dw.connect() as conn:
         conn.read_only = True
-        prices, earnings = load(conn)
+        prices, earnings = load(conn, args.extend)
     px = benchmark(ed.abnormal_returns(prices))
-    cal = calendar(earnings)
+    cal = calendar(earnings, keep_missing=args.extend)
     w, cuts = quintiles(windows(px, cal))
     early, late = w.report_date < SPLIT, w.report_date >= SPLIT
     print("# Study A, earnings-calendar signals (abnormal vs the equal-weighted universe mean; sums of daily ARs)\n")
     print("Survivorship caveat: the universe is today's S&P 500, so long-only levels are biased upward.\n")
     print(f"- reports with EPS: {len(cal)}; with an expected date (a report 300-430 days back): {int(cal.expected.notna().sum())}")
-    print(f"- of those with prices for the whole window (2015 on): {len(w)}")
+    print(f"- of those with prices for the whole window ({'2008-12' if args.extend else '2015'} on): {len(w)}")
     print(f"- dropped by the entry rule (report on or before entry day +1): {int((~w.kept & ~w.late).sum())}")
     print(f"- excluded from H-A1/H-A2 as late reporters (H-A3's): {int(w.late.sum())}; kept for H-A1: {int(w.kept.sum())}")
     print(f"- with a {HISTORY}-quarter EPS history (rank) among the kept: {int(w[w.kept]['rank'].notna().sum())}")
@@ -183,10 +193,14 @@ def main() -> int:
     print("| hypothesis | mean % | t | n | quarters | verdict |\n|---|---|---|---|---|---|")
     for label, s, sign, cal_time in primary(w):
         print(_row(label, s, sign, cal_time))
-    print("\n## 2015-2020 vs 2021-2026 (descriptive: the same sign in both)\n")
+    periods = [("2015-2020", early), ("2021-2026", late)]
+    if args.extend:
+        pre = w.report_date < "2015-01-02"
+        periods = [("2009-2014", pre), ("2015-2020", early & ~pre), periods[1]]
+    print(f"\n## {' vs '.join(n for n, _ in periods)} (descriptive: the same sign in {'all' if args.extend else 'both'})\n")
     print("| hypothesis | period | mean % | t | n | quarters |\n|---|---|---|---|---|---|")
     for h, fn, col in (("H-A1", stat, "ret_a1"), ("H-A2", spread, "ret_a1"), ("H-A3", stat, "ret_a3")):
-        for name, m in (("2015-2020", early), ("2021-2026", late)):
+        for name, m in periods:
             s = fn(w[m], col)
             print(f"| {h} | {name} | {s[0] * 100:.2f} | {s[1]:.2f} | {s[2]} | {s[3]} |")
     print("\n## H-A2 quintiles of seasonality rank, H-A1 return (5 = year-ago EPS ranks highest)\n")

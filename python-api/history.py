@@ -450,6 +450,12 @@ def load_splits(r: Path) -> pd.DataFrame:
     return pd.concat([*out, db], ignore_index=True)
 
 
+def split_filter(sp: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(real splits, spin-off artefacts) of a ticker, date, ratio frame."""
+    odd = ~sp.ratio.map(round_ratio)
+    return sp[~odd], sp[odd]
+
+
 def kept_tickers(r: Path, tickers: list[str]) -> set:
     """Tickers that survived the price build; refuses to guess when `prices` has not run."""
     prices = manifest_read(r).get("prices")
@@ -478,9 +484,8 @@ def eps(r: Path, tickers: list[str]) -> pd.DataFrame:
     pairs = pd.concat([quarter_pairs(g).assign(cik=c) for c, g in raw.groupby("cik")], ignore_index=True)
     atomic(pairs, r / "eps_q.parquet")
     rep = pd.read_parquet(r / "report_dates.parquet")
-    sp = load_splits(r)
-    odd = ~sp.ratio.map(round_ratio)
-    ev = build_events(rep, pairs, ciks, sp[~odd], kept)
+    sp, spin = split_filter(load_splits(r))
+    ev = build_events(rep, pairs, ciks, sp, kept)
     atomic(ev, r / "events_srw.parquet")
     y = ev.report_date.dt.year
     manifest_update(r, "eps", {"ciks": len(allc), "missing_ciks": [c for c in allc if not (r / "eps_raw" / f"{c}.parquet").exists()],
@@ -488,12 +493,59 @@ def eps(r: Path, tickers: list[str]) -> pd.DataFrame:
                                "sue_eligible_2010_2014": int((y.between(2010, 2014) & ev.sue.notna()).sum()),
                                "events_2010_2014_with_prices": int((y.between(2010, 2014) & ev.has_prices).sum()),
                                "sue_eligible_2010_2014_with_prices": int((y.between(2010, 2014) & ev.sue.notna() & ev.has_prices).sum()),
-                               "splits_excluded_as_spinoffs": [[t, str(d.date()), round(x, 6)] for t, d, x in sp[odd][["ticker", "date", "ratio"]].itertuples(index=False)],
+                               "splits_excluded_as_spinoffs": [[t, str(d.date()), round(x, 6)] for t, d, x in spin[["ticker", "date", "ratio"]].itertuples(index=False)],
                                "sue_eligible_total": int(ev.sue.notna().sum()), "derived_q4_events": int(ev.derived.sum()),
                                "filed_over_60d_after_release": int((ev.lag_days > 60).sum()),
                                "events_by_year": {int(k): [int(v), int(ev.sue[y == k].notna().sum())] for k, v in y.value_counts().sort_index().items()}})
     return ev
 
+
+
+def splice_prices(prices: pd.DataFrame, r: Path) -> pd.DataFrame:
+    """`prices` (ticker, date, close, adj_close, ...) plus the stitched pre-2015 rows dated before each ticker's first DB row."""
+    pre = pd.read_parquet(r / "prices_pre2015.parquet")[["ticker", "date", "close", "adj_close"]]
+    pre = pre[pre.date < pre.ticker.map(prices.groupby("ticker").date.min()).fillna(DB_FIRST)]
+    return pd.concat([pre, prices], ignore_index=True).sort_values(["ticker", "date"]).reset_index(drop=True)
+
+
+def splice_divs(divs: pd.DataFrame, r: Path) -> pd.DataFrame:
+    pre = pd.read_parquet(r / "dividends_pre2015.parquet")
+    return pd.concat([pre[pre.ex_date < DB_FIRST], divs], ignore_index=True)
+
+
+def splice_earnings(earnings: pd.DataFrame, r: Path) -> pd.DataFrame:
+    """`earnings` plus a row for each pre-2015 Item 2.02 date with no row of the ticker within 3 days.
+
+    With a `reported_eps` column, it becomes the XBRL EPS of the matching SRW event (nearest within 3 days, NaN if none), in
+    today's share basis, for every row: the H-A2 rank then has one definition for both halves."""
+    tol = pd.Timedelta(days=3)
+    ns = lambda d: d.astype({"report_date": "datetime64[ns]"}).sort_values("report_date")
+    rep = pd.read_parquet(r / "report_dates.parquet").rename(columns={"filing_date": "report_date"})
+    rep = ns(rep[rep.report_date < DB_FIRST][["ticker", "report_date"]])
+    have = ns(earnings[["ticker", "report_date"]].assign(have=1))
+    new = pd.merge_asof(rep, have, on="report_date", by="ticker", tolerance=tol, direction="nearest")
+    out = pd.concat([earnings, new[new.have.isna()][["ticker", "report_date"]]], ignore_index=True)
+    if "reported_eps" in out:
+        ev = pd.read_parquet(r / "events_srw.parquet", columns=["ticker", "report_date", "eps", "filed"]).dropna(subset=["eps"])
+        sp, _ = split_filter(load_splits(r))
+        parts = []
+        for t, g in ev.groupby("ticker"):
+            s_t = sp[sp.ticker == t]
+            parts.append(g.assign(xeps=g.eps * cum_ratio(s_t, g.filed) / cum_ratio(s_t, [pd.Timestamp("2200-01-01")])[0]))
+        x = ns(pd.concat(parts)[["ticker", "report_date", "xeps"]])
+        out = pd.merge_asof(ns(out.drop(columns="reported_eps")), x, on="report_date", by="ticker", tolerance=tol,
+                            direction="nearest").rename(columns={"xeps": "reported_eps"})
+    return out.sort_values(["ticker", "report_date"]).reset_index(drop=True)
+
+
+def splice_events(px: pd.DataFrame, r: Path) -> pd.DataFrame:
+    """drift.events-shaped frame on the SRW basis for the whole sample: `surprise` is the SUE and `decile` its within-quarter
+    decile (`decile_prev` the previous-quarter-breakpoint one), paths from `px` (event_drift.abnormal_returns of the spliced prices)."""
+    ev = pd.read_parquet(r / "events_srw.parquet")
+    ev = ev[ev.sue.notna() & ev.has_prices].assign(date=lambda d: d.report_date)
+    out = ed.attach_paths(px, ev, None).drop(columns=["path", "path_nan"])
+    return out.assign(surprise=out.sue)[["ticker", "report_date", "day0", "quarter", "surprise", "decile", "decile_prev",
+                                          "reaction", "drift_5", "drift_20", "drift_60"]].reset_index(drop=True)
 
 
 GAP_FROM, GAP_TO = "2015-01-06", "2015-03-31"
@@ -552,7 +604,7 @@ def check(r: Path) -> list[str]:
     de = pd.DataFrame(read_db("select ticker, report_date, surprise from drift.events where report_date between '2015-01-01' and '2016-12-31'"
                               " and surprise is not null"), columns=["ticker", "report_date", "surprise"])
     de["report_date"] = pd.to_datetime(de.report_date)
-    ns = lambda d: d.astype({"report_date": "datetime64[ns]"}).sort_values("report_date")  # merge_asof units
+    ns = lambda d: d.astype({"report_date": "datetime64[ns]"}).sort_values("report_date")
     m = pd.merge_asof(ns(ev[ev.sue.notna()]), ns(de), on="report_date", by="ticker",
                       tolerance=pd.Timedelta(days=3), direction="nearest").dropna(subset=["surprise"])
     m = m[m.report_date.between("2015-01-01", "2016-12-31")]

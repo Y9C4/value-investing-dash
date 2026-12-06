@@ -199,7 +199,12 @@ def check_day0(f: pd.DataFrame, col: str) -> int:
     return int((f[col] < f.accepted_et.dt.normalize()).sum())
 
 
-def load_events(conn) -> pd.DataFrame:
+def load_events(conn, extend_px: pd.DataFrame | None = None) -> pd.DataFrame:
+    """drift.events columns; given `extend_px` (abnormal returns of the spliced prices), the SRW-SUE events of history.py instead."""
+    if extend_px is not None:
+        import history
+
+        return history.splice_events(extend_px, history.root())
     cols = ["ticker", "report_date", "day0", "quarter", "surprise", "decile", "reaction", "drift_60"]
     df = pd.DataFrame(dw.query(conn, f"select {', '.join(cols)} from drift.events"), columns=cols)
     for c in ("report_date", "day0", "quarter"):
@@ -294,13 +299,14 @@ def run(root: Path, prices, earnings, devents) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--figures", action="store_true", help=f"write PNGs to {FIGURES}")
+    ap.add_argument("--extend", action="store_true", help="pre-2015 history.py prices and Item 2.02 dates; H5 on the SRW SUE decile")
     args = ap.parse_args()
     start = time.monotonic()
     root = edgar.cache_dir()
     with dw.connect() as conn:
         conn.read_only = True
-        prices, earnings, _ = ed.load(conn)
-        devents = load_events(conn)
+        prices, earnings, _ = ed.load(conn, args.extend)
+        devents = load_events(conn, ed.abnormal_returns(prices) if args.extend else None)
     r = run(root, prices, earnings, devents)
     filings, text, items, fil, counts, cuts, h6, h3, h3b, shocks, all_shocks, s3, s3b, rel, m5, mm, rate, frate, fm, prim, panel = (
         r[k] for k in "filings text items fil counts cuts h6 h3 h3b shocks all_shocks s3 s3b rel m5 mm rate frate fm prim panel".split())

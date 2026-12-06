@@ -218,3 +218,104 @@ def test_return_gap_compares_db_and_yfinance_returns_over_the_window():
     yf = pd.DataFrame({"A": [20.0, 22.0], "B": [10.0, 11.0]}, index=idx)  # B's adjustment drifted
     g = h.return_gap(db, yf)
     assert np.isclose(g["A"], 0) and np.isclose(g["B"], 0.2 - 0.1)
+
+
+# ---- splice ----
+
+def hist_dir(tmp_path, monkeypatch):
+    """A history cache for tickers A and ^GSPC; read_db supplies a 2:1 split of A in 2016."""
+    d = pd.bdate_range("2014-12-01", "2015-01-06")
+    pre = pd.DataFrame([{"ticker": t, "date": x, "close": 10.0, "adj_close": 9.0, "volume": 1.0} for t in ("A", h.BENCH) for x in d])
+    pre.to_parquet(tmp_path / "prices_pre2015.parquet")  # 2015-01-02..06 rows must not be repeated
+    pd.DataFrame({"ticker": ["A", "A"], "ex_date": pd.to_datetime(["2014-12-10", "2015-01-05"]), "amount": [0.5, 0.6]}).to_parquet(
+        tmp_path / "dividends_pre2015.parquet")
+    pd.DataFrame({"ticker": ["A", "A", "B"], "filing_date": pd.to_datetime(["2014-10-20", "2014-02-01", "2013-05-01"]),
+                  "cik": 1, "accession": "x", "acceptance_raw": "", "items": "2.02"}).to_parquet(tmp_path / "report_dates.parquet")
+    pd.DataFrame({"ticker": ["A", "A"], "report_date": pd.to_datetime(["2014-02-01", "2014-10-20"]), "eps": [1.0, 2.0],
+                  "filed": pd.to_datetime(["2014-03-01", "2014-11-20"]), "sue": [1.0, -1.0], "decile": [10.0, 1.0],
+                  "decile_prev": [9.0, 2.0], "has_prices": True, "quarter": pd.to_datetime(["2014-01-01", "2014-10-01"])}).to_parquet(
+        tmp_path / "events_srw.parquet")
+    (tmp_path / "yf").mkdir()
+    pd.DataFrame({"Stock Splits": [2.0]}, index=pd.to_datetime(["2014-06-02"])).to_parquet(tmp_path / "yf" / "A.parquet")
+    monkeypatch.setattr(h, "read_db", lambda *a: [])
+    return tmp_path
+
+
+def test_splice_prices_and_divs_only_append_rows_before_the_db_starts(tmp_path, monkeypatch):
+    r = hist_dir(tmp_path, monkeypatch)
+    db = pd.DataFrame({"ticker": ["A", "A", h.BENCH], "date": pd.to_datetime(["2015-01-02", "2015-01-05", "2015-01-02"]),
+                       "close": [11.0, 12.0, 100.0], "adj_close": [10.0, 10.5, 100.0]})
+    out = h.splice_prices(db, r)
+    new = out.merge(db, how="left", indicator=True).query("_merge == 'left_only'")
+    assert len(new) > 0 and (new.date < "2015-01-02").all() and len(out) == len(db) + len(new)
+    assert out[out.date >= "2015-01-02"].sort_values(["ticker", "date"]).reset_index(drop=True).equals(
+        db.sort_values(["ticker", "date"]).reset_index(drop=True))
+    divs = pd.DataFrame({"ticker": ["A"], "ex_date": pd.to_datetime(["2015-03-01"]), "amount": [0.7]})
+    d = h.splice_divs(divs, r)
+    assert d.ex_date.tolist() == [T("2014-12-10"), T("2015-03-01")]
+
+
+def test_splice_earnings_appends_pre2015_dates_and_uses_xbrl_eps_in_todays_basis(tmp_path, monkeypatch):
+    r = hist_dir(tmp_path, monkeypatch)
+    monkeypatch.setattr(h, "read_db", lambda *a: [("A", T("2016-01-04").date(), 2.0)])  # 2:1 split 2016
+    e = pd.DataFrame({"ticker": ["A", "A"], "report_date": pd.to_datetime(["2014-10-21", "2015-04-20"]), "reported_eps": [9.0, 9.0]})
+    out = h.splice_earnings(e, r)
+    # 10-20 is within 3 days of 10-21 (not appended); 02-01 is new; B has no row, its date is appended
+    assert sorted(zip(out.ticker, out.report_date.dt.strftime("%Y-%m-%d"))) == [
+        ("A", "2014-02-01"), ("A", "2014-10-21"), ("A", "2015-04-20"), ("B", "2013-05-01")]
+    assert (out.report_date[~out.report_date.isin(e.report_date)] < "2015-01-02").all()
+    eps = dict(zip(out.report_date.dt.strftime("%Y-%m-%d"), out.reported_eps))
+    # filed before both splits: /4; filed before the 2016 one only: /2; Yahoo's 9.0 is gone
+    assert eps["2014-02-01"] == 0.25 and eps["2014-10-21"] == 1.0 and np.isnan(eps["2015-04-20"])
+    assert "reported_eps" not in h.splice_earnings(e.drop(columns="reported_eps"), r)
+
+
+def test_splice_events_is_srw_basis_with_paths(tmp_path, monkeypatch):
+    r = hist_dir(tmp_path, monkeypatch)
+    d = pd.bdate_range("2014-01-01", "2014-12-31")
+    rng = np.random.default_rng(1)
+    px = pd.concat([pd.DataFrame({"ticker": t, "date": d, "close": c, "adj_close": c})
+                    for t, c in (("A", 10 * np.exp(np.cumsum(rng.normal(0, .01, len(d))))), (h.BENCH, 1000 + np.arange(len(d))))])
+    ev = h.splice_events(ed_abnormal(px), r)
+    assert ev.surprise.tolist() == [1.0, -1.0] and ev.decile.tolist() == [10.0, 1.0] and ev.decile_prev.tolist() == [9.0, 2.0]
+    assert {"day0", "reaction", "drift_20", "drift_60", "quarter"} <= set(ev) and (ev.day0 >= ev.report_date).all()
+
+
+def ed_abnormal(px):
+    import event_drift
+
+    return event_drift.abnormal_returns(px)
+
+
+def test_loaders_are_unchanged_by_default_and_splice_only_with_extend(monkeypatch):
+    import calendar_drift as cd
+    import event_drift as ed_
+    import filing_drift as fd
+
+    canned = {"raw.daily_prices": [("A", T("2015-01-02").date(), 1.0, 1.0), (h.BENCH, T("2015-01-02").date(), 1.0, 1.0)],
+              "raw.earnings": [("A", T("2015-01-20").date(), 1.5)], "raw.dividends": [("A", T("2015-02-01").date(), 0.5)],
+              "from drift.events": []}
+    canned["raw.earnings"] = lambda q: [("A", T("2015-01-20").date(), 1.5)] if "reported_eps" in q else [("A", T("2015-01-20").date())]
+    monkeypatch.setattr(ed_.dw, "query", lambda conn, q, *a: next(v(q) if callable(v) else v for k, v in canned.items() if k in q))
+    monkeypatch.setattr(cd.dw, "query", ed_.dw.query)
+    monkeypatch.setattr(fd.dw, "query", ed_.dw.query)
+    boom = lambda *a: (_ for _ in ()).throw(AssertionError("spliced without --extend"))
+    for f in ("splice_prices", "splice_earnings", "splice_divs", "splice_events"):
+        monkeypatch.setattr(h, f, boom)
+    px, er, dv = ed_.load(None)
+    assert len(px) == 2 and len(er) == 1 and len(dv) == 1
+    assert len(cd.load(None)[0]) == 2 and fd.load_events(None).empty
+    for f in ("splice_prices", "splice_earnings", "splice_divs"):
+        monkeypatch.setattr(h, f, lambda df, r, f=f: df.assign(spliced=f))
+    monkeypatch.setattr(h, "splice_events", lambda px, r: pd.DataFrame({"spliced": ["events"]}))
+    assert set(ed_.load(None, True)[0].spliced) == {"splice_prices"} and set(cd.load(None, True)[1].spliced) == {"splice_earnings"}
+    assert fd.load_events(None, pd.DataFrame()).spliced.tolist() == ["events"]
+
+
+def test_calendar_drops_reports_without_eps_unless_extended():
+    import calendar_drift as cd
+
+    e = pd.DataFrame({"ticker": "A", "report_date": pd.date_range("2013-01-15", periods=6, freq="91D"),
+                      "reported_eps": [1.0, np.nan, 1.0, 1.0, 1.0, 1.0]})
+    assert len(cd.calendar(e)) == 5 and len(cd.calendar(e, keep_missing=True)) == 6
+    assert cd.calendar(e, keep_missing=True).expected.notna().sum() == 2  # reports 4 back: rows 4 and 5 (reported_eps is not needed)

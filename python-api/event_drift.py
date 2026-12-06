@@ -5,6 +5,7 @@ Path maths copies drift.events: vs ^GSPC, a 62-day path from day -1, drift from 
 
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 
@@ -218,8 +219,8 @@ def check(e1: pd.DataFrame, e2: pd.DataFrame) -> list[str]:
     return f
 
 
-def load(conn) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """prices (in-universe plus the benchmark), earnings, dividends."""
+def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """prices (in-universe plus the benchmark), earnings, dividends; with `extend`, the pre-2015 history.py parquet is spliced in."""
     uni = "(select ticker from raw.company_profile where in_universe)"
     out = []
     for q, cols in (
@@ -233,6 +234,11 @@ def load(conn) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
             if c in df:
                 df[c] = pd.to_datetime(df[c])
         out.append(df)
+    if extend:
+        import history
+
+        r = history.root()
+        out = [history.splice_prices(out[0], r), history.splice_earnings(out[1], r), history.splice_divs(out[2], r)]
     return tuple(out)
 
 
@@ -249,10 +255,13 @@ def _print(title: str, rows: list[tuple], cols: list[str], pct: bool = True) -> 
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--extend", action="store_true", help="splice in the pre-2015 history.py data and print PEAD on the SRW SUE basis")
+    args = ap.parse_args()
     start = time.monotonic()
     with dw.connect() as conn:
         conn.read_only = True
-        prices, earnings, divs = load(conn)
+        prices, earnings, divs = load(conn, args.extend)
     px = abnormal_returns(prices)
     e1, e2 = dividend_events(px, divs), shock_events(px, earnings)
     cols = ["reaction", "drift_5", "drift_20", "drift_60"]
@@ -273,6 +282,18 @@ def main() -> int:
     print("| column | spread % | t | quarters |\n|---|---|---|---|")
     for c, s, t, q in decile_spread(e2, ["ar0"] + cols):
         print(f"| {c} | {_fmt(s * 100)} | {_fmt(t)} | {q} |")
+    if args.extend:
+        import history
+
+        srw = history.splice_events(px, history.root())
+        print("\n## PEAD on the SRW SUE basis (history.py events; abnormal vs ^GSPC, spread of quarterly top - bottom decile means)")
+        print("\n`decile` is within the report's own quarter; `decile_prev` uses the previous quarter's breakpoints.")
+        print("\n| sample | decile | column | spread % | t | quarters |\n|---|---|---|---|---|---|")
+        for since in ("2011-01-01", "2015-01-01"):
+            ev = srw[srw.report_date >= since]
+            for d in ("decile", "decile_prev"):
+                for c, sp_, t, q in decile_spread(ev.assign(decile=ev[d]), ["reaction", "drift_20", "drift_60"]):
+                    print(f"| {since[:4]}-2026 | {d} | {c} | {_fmt(sp_ * 100)} | {_fmt(t)} | {q} |")
     failures = check(e1, e2)
     print()
     for f in failures:
