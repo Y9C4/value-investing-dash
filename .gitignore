@@ -60,3 +60,8 @@ python-api/backtest/output/
 
 # Jupyter autosaves
 .ipynb_checkpoints/
+
+# EDGAR / news / Loughran-McDonald caches (large, re-fetchable)
+python-api/data/edgar/
+python-api/data/news/
+python-api/data/lm/
