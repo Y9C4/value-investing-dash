@@ -10,7 +10,7 @@ const RATE = 0.04
 const ENTRY = "2026-12-07"
 const flat = Array.from({ length: 61 }, () => 0)
 const setup = (over: Partial<Setup> = {}): Setup => ({
-  spot: SPOT, rate: RATE, entryDate: ENTRY, nextReport: "2027-03-10", daysElapsed: 1, side: "bull", curve: flat, ...over,
+  spot: SPOT, rate: RATE, entryDate: ENTRY, nextReport: "2027-03-10", daysElapsed: 1, side: "bull", curve: flat, beta: 1, ...over,
 })
 const years = (expiry: string, from = ENTRY) => (Date.parse(expiry) - Date.parse(from)) / 86400000 / 365
 
@@ -374,4 +374,23 @@ test("a trade with a positive expected return is not recommended when its cautio
   const unknown = search(setup({ curve: drifting("bull", 0).curve }), quotes, { erp: 0 })
   assert.equal(unknown.recommended, null)
   assert.match(unknown.reason, /^No edge yet: the drift has no confidence interval/)
+})
+
+test("the unhedged market part scales with beta and a hedge removes it for any beta", () => {
+  const expiry = "2027-01-15"
+  // Deep in the money: near-linear in the stock, so the ratio tracks beta.
+  const call = [leg("C", 50, 1, expiry)]
+  const market = (beta: number | null, hedgeMarket: boolean) => evaluate(setup({ beta }), call, expiry, 20, { hedgeMarket }).parts.market
+  assert.ok(market(1, false) > 0)
+  assert.ok(Math.abs(market(1.5, false) / market(1, false) - 1.5) < 0.02)
+  for (const beta of [0.5, 1, 2.3, null]) assert.equal(market(beta, true), 0)
+})
+
+test("search names the missing beta when unhedged, and still prices when hedged", () => {
+  const quotes = fullChain("2027-03-19")
+  const open = search(setup({ beta: null }), quotes, { hedgeMarket: false })
+  assert.deepEqual([open.candidates, open.recommended], [[], null])
+  assert.equal(open.reason, "No beta for this stock yet: hedge the market to price it without one")
+  const hedged = search(setup({ beta: null }), quotes, { hedgeMarket: true })
+  assert.ok(hedged.candidates.length > 0 && hedged.candidates.every((c) => Number.isFinite(c.best.expectedReturn)))
 })

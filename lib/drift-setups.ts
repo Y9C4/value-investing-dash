@@ -53,6 +53,7 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
       side: row.side,
       curve,
       driftSe: row.drift_se,
+      beta: row.beta ?? null,
     },
     quotes,
   }

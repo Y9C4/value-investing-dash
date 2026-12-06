@@ -20,7 +20,7 @@ const row = {
     ["2027-03-19", "C", 120, 1, 1.1, null, null, null],
     ["2027-03-19", "C", 90, 5, 5.2, 0.3, null, null],
   ],
-  note: null, fetched_at: "2026-12-05T00:00:00Z",
+  note: null, fetched_at: "2026-12-05T00:00:00Z", beta: 1,
 } as Parameters<typeof toEngine>[0]
 
 test("bull uses deciles 9-10 weighted by events, indexed by day, filling a day with no events", () => {
@@ -89,4 +89,9 @@ test("the row's drift standard errors reach the engine and each choice carries i
   assert.ok(choice && choice !== "untradable" && typeof choice.cautiousReturn === "number")
   const none = chooseTrades({ ...row, days_elapsed: 1 }, long)?.any
   assert.ok(none && none !== "untradable" && none.cautiousReturn === null)
+})
+
+test("the stock's beta goes to the engine, and a missing one stays null", () => {
+  assert.equal(toEngine({ ...row, beta: 1.4 }, curve)!.setup.beta, 1.4)
+  assert.equal(toEngine({ ...row, beta: undefined }, curve)!.setup.beta, null)
 })

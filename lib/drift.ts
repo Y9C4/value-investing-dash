@@ -59,6 +59,8 @@ export type DriftSetup = {
   timing?: "bmo" | "amc" | "during" | "unknown" | null
   /** By day 0..60: standard error of the side's mean drift from days_elapsed; null until snapshotted. */
   drift_se?: (number | null)[] | null
+  /** The stock's beta on the S&P 500 at the snapshot; null until snapshotted or with too little history. */
+  beta?: number | null
 }
 
 /** A fifth's mean return against the average reporting stock in the same quarter, `horizon` days after day +1. */

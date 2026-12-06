@@ -227,7 +227,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
         <Slider
           id="erp"
           label="Equity premium"
-          info="The extra yearly return the model credits the stock for carrying market risk, on top of the risk-free rate. A bull trade gains from it and a bear trade loses."
+          info={`The extra yearly return the model credits the market for carrying risk, on top of the risk-free rate. The stock earns it times its beta (${setup.beta == null ? "not known yet" : `${setup.beta.toFixed(2)} on the S&P 500, over the last 252 sessions`}). A bull trade gains from it and a bear trade loses.`}
           value={erp}
           min={0}
           max={0.08}
@@ -252,8 +252,8 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
           <label htmlFor="hedge" className="cursor-pointer">Hedge the market</label>
           <Info title="Hedge the market" side="bottom">
             {setup.side === "bear"
-              ? "The put\u2019s expected return assumes you also hold S&P 500 exposure matching the position\u2019s delta, so the index\u2019s rise doesn\u2019t count against it. The hedge\u2019s own cost isn\u2019t modelled. On by default for bearish setups."
-              : "Removes the equity premium, as if the trade were paired with an offsetting index position. What is left is the drift against the market, which is what the study measures."}
+              ? "The put\u2019s expected return assumes you also hold S&P 500 exposure matching the position\u2019s delta times the stock\u2019s beta, so the index\u2019s rise doesn\u2019t count against it. The hedge\u2019s own cost isn\u2019t modelled. On by default for bearish setups."
+              : "Removes the equity premium, as if the trade were paired with an offsetting index position sized by the stock\u2019s beta. What is left is the drift against the market, which is what the study measures."}
           </Info>
         </div>
         <Segmented label="Trade" value={kind} options={KINDS} onChange={setKind} />

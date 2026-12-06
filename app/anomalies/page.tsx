@@ -156,7 +156,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
           <span className="flex items-center gap-1 text-xs text-muted-foreground">
             market-hedged
             <Info title="Market-hedged" side="bottom">
-              The put&rsquo;s expected return assumes you also hold S&amp;P 500 exposure matching the position&rsquo;s delta, so the
+              The put&rsquo;s expected return assumes you also hold S&amp;P 500 exposure matching the position&rsquo;s delta times the stock&rsquo;s beta, so the
               index&rsquo;s rise doesn&rsquo;t count against it. The hedge&rsquo;s own cost isn&rsquo;t modelled.
             </Info>
           </span>
@@ -216,7 +216,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     <Th label="Expiry" info="When the option or spread expires. The model keeps at least a week of life after the sell date, clear of the final-week decay." />
                     <Th label="Trade" info="The recommended trade for this setup: the best expected return among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. A marker flags a wide market. If no trade passes, the row says so." />
                     <Th label="Cost" className="text-right" info="Net amount per share times 100, since one contract covers 100 shares, at the ask for what you buy and the bid for what you sell. A debit is the cost; a credit (shown with cr) is money received." />
-                    <Th label="Exp. return" title="Expected return" className="text-right" info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date, after paying the bid-ask gap on the way in and out. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of implied, a ${formatPct(DEFAULTS.erp, 0)} equity premium for owning the stock, implied volatility unchanged, and the same bid-ask gap at exit. A model, not a forecast.`} />
+                    <Th label="Exp. return" title="Expected return" className="text-right" info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date, after paying the bid-ask gap on the way in and out. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of implied, a ${formatPct(DEFAULTS.erp, 0)} equity premium for owning the stock, scaled by its beta on the S&P 500, implied volatility unchanged, and the same bid-ask gap at exit. A model, not a forecast.`} />
                     <Th label="Chance" title="Chance of profit" className="text-right" info="The share of modelled outcomes in which the trade sells for more than it cost." />
                     <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." />
                   </TableRow>

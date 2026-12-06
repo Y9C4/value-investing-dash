@@ -11,6 +11,8 @@ export type Setup = {
   curve: number[]
   /** By day: the standard error of curve[day] - curve[daysElapsed]; absent until the snapshot computes it. */
   driftSe?: (number | null)[] | null
+  /** The stock's beta on the S&P 500, which scales the equity premium; null when unknown. */
+  beta?: number | null
 }
 
 export type Quote = {
@@ -292,7 +294,7 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
   const maxGain = entry < 0 ? -entry : legs.length > 1 ? width - entry : legs[0].type === "C" ? null : legs[0].strike - entry
   const ivx = A.ivShift / 100
 
-  const market = A.hedgeMarket ? 0 : A.erp * t
+  const market = A.hedgeMarket ? 0 : (setup.beta ?? NaN) * A.erp * t
   const lnDrift = Math.log1p(Math.max(curve[da + h] - curve[da], -0.99))
   const lnBase = Math.log(S) - 0.5 * sig * sig * t
   const base = (m: number) => Math.exp(lnBase + m)
@@ -490,6 +492,9 @@ export function failedFilter(q: Quote, A: Assumptions = DEFAULTS): string | null
 /** Every expiry x structure x hold for the setup's side, ranked by expected return on capital at risk at each one's best hold. */
 export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assumptions> = {}): SearchResult {
   const A = withDefaults(assumptions)
+  if (!A.hedgeMarket && setup.beta == null) {
+    return { candidates: [], recommended: null, reason: "No beta for this stock yet: hedge the market to price it without one" }
+  }
   const bull = setup.side === "bull"
   const byExpiry = new Map<string, Record<OptType, Quote[]>>()
   for (const q of quotes) {

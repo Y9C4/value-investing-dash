@@ -201,7 +201,7 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
 SETUP_COLUMNS = (
     "ticker", "report_date", "decile", "side", "surprise", "days_elapsed", "drift_to_date", "entry_date",
     "next_report", "next_report_estimated", "spot", "spot_at", "rate", "chain", "note", "announced_at", "timing",
-    "drift_se",
+    "drift_se", "beta",
 )
 
 
@@ -279,13 +279,22 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
     started = time.monotonic()
     cands = [
         {"ticker": t, "report_date": r, "decile": int(q), "surprise": _num(s), "days_elapsed": int(d),
-         "drift_to_date": _num(dt), "last_year": ly}
-        for t, r, q, s, d, dt, ly in dw.query(
+         "drift_to_date": _num(dt), "last_year": ly, "beta": _num(b)}
+        for t, r, q, s, d, dt, ly, b in dw.query(
             conn, "select ticker, report_date, decile, surprise, days_elapsed, drift_to_date,"
             # the third report back is the same quarter a year before the next report
             " (select q.d from (select e.report_date d from raw.earnings e"
             "  where e.ticker = l.ticker and e.report_date < l.report_date"
             "  order by e.report_date desc offset 2 limit 1) q where l.report_date - q.d between 250 and 300)"
+            # beta on ^GSPC over the latest 252 returns: the study's abnormal return is against it
+            ", (select case when count(*) >= 120 then regr_slope(x.s, x.m) end from ("
+            "  select ln(y.adj_close / lag(y.adj_close) over w) s, ln(y.mc / lag(y.mc) over w) m,"
+            "         row_number() over (order by y.date desc) rn"
+            "  from (select p.date, p.adj_close, g.close mc from raw.daily_prices p"
+            "   join raw.daily_prices g on g.ticker = '^GSPC' and g.date = p.date"
+            "   where p.ticker = l.ticker and p.adj_close > 0 and g.close > 0"
+            "   order by p.date desc limit 253) y window w as (order by y.date)) x"
+            " where x.rn <= 252 and x.s is not null)"
             " from public.drift_latest l where decile in (1, 2, 9, 10) and in_window order by ticker"
         )
     ]
