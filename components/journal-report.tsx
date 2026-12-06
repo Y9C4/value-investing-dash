@@ -138,7 +138,7 @@ export function JournalReport({ row, marks, drift }: { row: DriftJournalRow; mar
             : ""}
           . The earnings drift study finds the {row.side === "bull" ? "biggest beats keep rising" : "biggest misses keep falling"} for weeks afterwards, so this is a {row.side === "bull" ? "bullish" : "bearish"} {row.structure}.
           <Info title="Why this trade" side="bottom" className="ml-1 inline-block align-text-bottom">
-            The setups page picks the structure and expiry with the best expected return on capital at risk among liquid trades. See the Study tab for the evidence behind the drift.
+            The setups page picks the structure and expiry with the best return per unit of risk among liquid trades. See the Study tab for the evidence behind the drift.
           </Info>
         </p>
       </Section>

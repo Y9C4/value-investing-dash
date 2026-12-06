@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { addSessions, bsPrice, cautiousReturn, evaluate, hasEdge, holdCurve, pickRecommended, search } from "./option-lab.ts"
+import { ANNUALISE, addSessions, bsPrice, cautiousReturn, evaluate, hasEdge, holdCurve, pickRecommended, returnPerRisk, search } from "./option-lab.ts"
 import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
 
 const SPOT = 100
@@ -152,7 +152,7 @@ test("search ranks candidates and covers singles and verticals", () => {
   const found = search(setup(), quotes).candidates
   assert.ok(found.length > 0)
   assert.ok(found.some((c) => c.structure === "call") && found.some((c) => c.structure === "bull call spread"))
-  for (let i = 1; i < found.length; i++) assert.ok(found[i - 1].best.expectedReturn >= found[i].best.expectedReturn)
+  for (let i = 1; i < found.length; i++) assert.ok(found[i - 1].best.score >= found[i].best.score)
   for (const c of found) assert.ok(c.best.optimal && c.curve.includes(c.best))
 })
 
@@ -293,13 +293,12 @@ test("recommended is the best liquid candidate without assignment risk, with a r
   const eligible = candidates.filter((c) => c.best.liquidity >= 40 && !c.best.flags.includes("assignment risk"))
   assert.ok(eligible.length > 0 && recommended === eligible[0])
   assert.deepEqual(candidates.filter((c) => c.recommended), [recommended])
-  assert.match(reason, /^(Beats the next best|Best expected return)/)
+  assert.match(reason, /^(Beats the next best|Best return per unit of risk)/)
 
   const top = candidates[0]
   if (recommended === top) {
     const next = candidates[1]
-    const pts = ((top.best.expectedReturn - next.best.expectedReturn) * 100).toFixed(1)
-    assert.ok(reason.includes(`by ${pts} points`) && reason.includes(`(${next.structure} ${next.legs.map((l) => `$${l.strike}`).join("/")}, `))
+    assert.ok(reason.includes(`${(top.best.score * ANNUALISE).toFixed(2)} against ${(next.best.score * ANNUALISE).toFixed(2)}`) && reason.includes(`(${next.structure} ${next.legs.map((l) => `$${l.strike}`).join("/")}, `))
   }
 
   const thin = search(setup(), quotes.map((q) => ({ ...q, openInterest: 20 })), { minOpenInterest: 1 })
@@ -393,4 +392,35 @@ test("search names the missing beta when unhedged, and still prices when hedged"
   assert.equal(open.reason, "No beta for this stock yet: hedge the market to price it without one")
   const hedged = search(setup({ beta: null }), quotes, { hedgeMarket: true })
   assert.ok(hedged.candidates.length > 0 && hedged.candidates.every((c) => Number.isFinite(c.best.expectedReturn)))
+})
+
+test("a lower sd ranks first at equal expected return, and a shorter hold at equal return per risk", () => {
+  assert.ok(returnPerRisk(0.1, 0.2, 10) > returnPerRisk(0.1, 0.4, 10))
+  assert.ok(Math.abs(returnPerRisk(0.1, 0.2, 4) - 0.25) < 1e-12)
+  // Same expected return over sd, twice the sessions: the shorter hold scores higher.
+  assert.ok(returnPerRisk(0.1, 0.2, 5) > returnPerRisk(0.2, 0.4, 20))
+  assert.equal(returnPerRisk(-0.05, 0, 5), -0.05)
+})
+
+test("the optimal hold is the one with the best return per unit of risk, not the best expected return", () => {
+  const expiry = "2027-03-19"
+  // The drift keeps growing, so the longest hold earns most but ties up capital for more risk.
+  const curve = Array.from({ length: 61 }, (_, d) => (d <= 1 ? 0 : 0.002 * (d - 1)))
+  const rows = holdCurve(setup({ curve, nextReport: "2027-06-10" }), [leg("C", 100, 1, expiry, 0.3, 0.05)], expiry, { hedgeMarket: true })
+  const byReturn = rows.reduce((a, b) => (b.expectedReturn > a.expectedReturn ? b : a))
+  const byScore = rows.reduce((a, b) => (b.score > a.score ? b : a))
+  assert.notEqual(byReturn.h, byScore.h)
+  assert.deepEqual(rows.filter((r) => r.optimal), [byScore])
+})
+
+test("sd of a deep in-the-money call matches the lognormal standard deviation of the exit stock over its cost", () => {
+  const expiry = "2027-03-19"
+  const h = 20
+  const call = leg("C", 1, 1, expiry, 0.3, 0)
+  const r = evaluate(setup(), [call], expiry, h, { rvRatio: 1, hedgeMarket: true })
+  const t = years(r.exitDate)
+  const s = 0.3 * Math.sqrt(t)
+  const direct = (SPOT * Math.exp(RATE * t) * Math.sqrt(Math.exp(s * s) - 1)) / r.entryCost
+  assert.ok(Math.abs(r.sd / direct - 1) < 0.01, `${r.sd} vs ${direct}`)
+  assert.ok(Math.abs(r.score - r.expectedReturn / (r.sd * Math.sqrt(h))) < 1e-12)
 })

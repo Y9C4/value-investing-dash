@@ -17,7 +17,7 @@ import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/componen
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { daysLabel, legsLabel } from "@/lib/drift-setups"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { cautiousReturn, DEFAULTS, hasEdge, kindOf, pickRecommended, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { ANNUALISE, cautiousReturn, DEFAULTS, hasEdge, kindOf, pickRecommended, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -72,6 +72,7 @@ const COLS: { key: string; label: string; info: React.ReactNode; num?: boolean; 
   { key: "capital", label: "At risk", num: true, info: "Capital at risk per contract: the debit paid, or for a credit spread the strike width minus the credit. Expected return is measured against it.", sort: (c) => c.best.capitalAtRisk },
   { key: "gain", label: "Max gain", num: true, info: "The most the trade can make per contract at expiry. A long call or put has no practical cap.", sort: (c) => c.best.maxGain ?? Infinity },
   { key: "ret", label: "Exp. return", num: true, info: "Average return on capital at risk at the best holding period, after the bid-ask gap in and out, under the controls above.", sort: (c) => c.best.expectedReturn },
+  { key: "score", label: "Return/risk", num: true, info: "Expected return divided by its standard deviation and by the square root of the sessions held, scaled to a year like a Sharpe ratio. Trades are ranked by it, and each trade's best holding period is the one with the highest.", sort: (c) => c.best.score },
   { key: "pop", label: "Chance", num: true, info: "Chance of profit: the share of modelled outcomes in which the trade sells for more than it cost.", sort: (c) => c.best.probProfit },
   { key: "delta", label: "Δ", num: true, info: "Delta: shares of stock the position behaves like, per contract.", sort: (c) => c.best.greeks.delta },
   { key: "theta", label: "Θ/day", num: true, info: "Theta: dollars lost (or earned, if positive) per contract to one calendar day passing.", sort: (c) => c.best.greeks.theta },
@@ -141,7 +142,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
   const [ivShift, setIvShift] = useState(0)
   const [kind, setKind] = useState<Kind>("any")
   const [mode, setMode] = useState<(typeof MODES)[number]["key"]>("sources")
-  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "ret", dir: -1 })
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "score", dir: -1 })
   const [showAll, setShowAll] = useState(false)
   const [picked, setPicked] = useState<{ id: string; h: number } | null>(null)
 
@@ -165,13 +166,13 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
       for (const r of cand.curve) {
         const k = `${cand.expiry}|${r.h}`
         const cur = cells.get(k)
-        if (!cur || r.expectedReturn > cur.r.expectedReturn) cells.set(k, { cand, r })
+        if (!cur || r.score > cur.r.score) cells.set(k, { cand, r })
       }
     }
     let optimal: Cell | null = null
     let scale = 0
     for (const cell of cells.values()) {
-      if (!optimal || cell.r.expectedReturn > optimal.r.expectedReturn) optimal = cell
+      if (!optimal || cell.r.score > optimal.r.score) optimal = cell
       scale = Math.max(scale, Math.abs(cell.r.expectedReturn))
     }
     return {
@@ -285,7 +286,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
               <PanelTitle>
                 Every strategy at its best hold
                 <Info title="Every strategy at its best hold" side="bottom">
-                  Each structure, expiry and strike choice at the holding period that maximises its expected return on capital at risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best expected return among liquid trades with no assignment risk, if it still earns above zero with the drift at the cautious end of its 90% interval.
+                  Each structure, expiry and strike choice at the holding period with the best return per unit of risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best return per unit of risk among liquid trades with no assignment risk, if it still earns above zero with the drift at the cautious end of its 90% interval.
                 </Info>
               </PanelTitle>
               <PanelMeta>{Math.min(rows.length, showAll ? rows.length : TOP)} of {rows.length} trades · per contract</PanelMeta>
@@ -324,6 +325,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
                       <TableCell className="text-right">{usd(b.capitalAtRisk * 100)}</TableCell>
                       <TableCell className="text-right">{b.maxGain === null ? "Unlimited" : usd(b.maxGain * 100)}</TableCell>
                       <TableCell className={cn("text-right", tone(b.expectedReturn))}>{formatSignedPct(b.expectedReturn, 1)}</TableCell>
+                      <TableCell className="text-right">{fixed(b.score * ANNUALISE, 2)}</TableCell>
                       <TableCell className="text-right">{formatPct(b.probProfit, 0)}</TableCell>
                       <TableCell className="text-right">{fixed(b.greeks.delta * 100, 1)}</TableCell>
                       <TableCell className="text-right">{usd(b.greeks.theta * 100, 2)}</TableCell>
@@ -348,7 +350,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
               <PanelTitle>
                 Expected return by expiry and holding period
                 <Info title="Expected return by expiry and holding period" side="bottom">
-                  Each cell is the best structure for that expiry if sold after that many trading days, as an average return on its capital at risk. Teal is a gain and magenta a loss. The outlined cell is the best overall. Click a cell to inspect it.
+                  Each cell is the structure with the best return per unit of risk for that expiry if sold after that many trading days, shown as its average return on capital at risk. Teal is a gain and magenta a loss. The outlined cell has the best return per unit of risk overall. Click a cell to inspect it.
                 </Info>
               </PanelTitle>
               <PanelMeta>holding period in trading days</PanelMeta>

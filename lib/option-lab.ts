@@ -61,6 +61,10 @@ export type Result = {
   /** Net over capital at risk. */
   expectedReturn: number
   returnPerSession: number
+  /** Standard deviation of the return on capital at risk over the exit nodes, floored at -100%. */
+  sd: number
+  /** Expected return / (sd * sqrt(h)); ranks like an annualised Sharpe ratio. */
+  score: number
   probProfit: number
   p10: number
   p50: number
@@ -257,6 +261,13 @@ function quantile(vals: Float64Array, q: number, hs: number, entry: number, cap:
   return Math.max(-1, (vals[asc ? N - 1 : 0] - hs - entry) / cap)
 }
 
+/** Return per unit of risk per session; with zero sd it is the return itself, which keeps the sign. */
+/** Sessions per year: `score * ANNUALISE` is the annualised, Sharpe-like figure shown to people. */
+export const ANNUALISE = Math.sqrt(252)
+
+export const returnPerRisk = (expectedReturn: number, sd: number, h: number) =>
+  sd < 1e-9 ? expectedReturn : expectedReturn / (sd * Math.sqrt(h))
+
 function setNodes(s: number) {
   for (let i = 0; i < N; i++) {
     SZ[i] = s * Z[i]
@@ -359,6 +370,11 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     }
   }
 
+  let rMean = 0
+  let rVar = 0
+  for (let i = 0; i < N; i++) rMean += W[i] * Math.max(-1, (FULL[i] - hs - entry) / cap)
+  for (let i = 0; i < N; i++) rVar += W[i] * (Math.max(-1, (FULL[i] - hs - entry) / cap) - rMean) ** 2
+  const sd = Math.sqrt(rVar)
   const expectedReturn = net / cap
   const clamp = (x: number) => Math.min(1, Math.max(0, x))
   return {
@@ -373,6 +389,8 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     maxLoss: cap,
     expectedReturn,
     returnPerSession: expectedReturn / h,
+    sd,
+    score: returnPerRisk(expectedReturn, sd, h),
     probProfit,
     p10: quantile(FULL, 0.1, hs, entry, cap),
     p50: quantile(FULL, 0.5, hs, entry, cap),
@@ -418,13 +436,13 @@ function buildCurve(setup: Setup, legs: Leg[], expiryDay: number, holds: { h: nu
   const out = holds.map(({ h, exitDay }) => evalAt(setup, legs, expiryDay, exitDay, h, A, greeks))
   let best = 0
   out.forEach((r, i) => {
-    if (r.expectedReturn > out[best].expectedReturn) best = i
+    if (r.score > out[best].score) best = i
   })
   if (out.length) out[best].optimal = true
   return out
 }
 
-/** One Result per valid hold, with the best expected return marked optimal. */
+/** One Result per valid hold, with the best return per unit of risk marked optimal. */
 export function holdCurve(setup: Setup, legs: Leg[], expiry: string, assumptions: Partial<Assumptions> = {}): Result[] {
   const eDay = dayOf(expiry)
   return buildCurve(setup, legs, eDay, validHolds(setup, eDay), withDefaults(assumptions))
@@ -470,13 +488,13 @@ function recommend(ranked: Candidate[], setup: Setup, A: Assumptions): { recomme
     return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but ${pct(cautious)} with the drift at the cautious end of its 90% interval` }
   }
   recommended.recommended = true
-  const points = (a: Candidate, b: Candidate) => ((a.best.expectedReturn - b.best.expectedReturn) * 100).toFixed(1)
+  const score = (c: Candidate) => (c.best.score * ANNUALISE).toFixed(2)
   if (recommended !== top) {
     const why = [top.best.liquidity < 40 && "is thinly traded", top.best.flags.includes("assignment risk") && "has a short leg in the money"].filter(Boolean).join(" and ")
-    return { recommended, reason: `Best expected return on capital at risk among liquid trades with no assignment risk. The top-ranked trade (${name(top)}) is ${points(top, recommended)} points higher but ${why}.` }
+    return { recommended, reason: `Best return per unit of risk among liquid trades with no assignment risk. The top-ranked trade (${name(top)}) scores ${score(top)} against ${score(recommended)} but ${why}.` }
   }
   const next = ranked[1]
-  return { recommended, reason: next ? `Beats the next best (${name(next)}) by ${points(top, next)} points of expected return on capital at risk.` : "The only trade that passes the filters." }
+  return { recommended, reason: next ? `Beats the next best (${name(next)}) on return per unit of risk: ${score(top)} against ${score(next)}.` : "The only trade that passes the filters." }
 }
 
 /** Why the engine will not trade a quote, or null when it is usable. */
@@ -489,7 +507,7 @@ export function failedFilter(q: Quote, A: Assumptions = DEFAULTS): string | null
   return null
 }
 
-/** Every expiry x structure x hold for the setup's side, ranked by expected return on capital at risk at each one's best hold. */
+/** Every expiry x structure x hold for the setup's side, ranked by return per unit of risk. */
 export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assumptions> = {}): SearchResult {
   const A = withDefaults(assumptions)
   if (!A.hedgeMarket && setup.beta == null) {
@@ -548,6 +566,6 @@ export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assum
     verticals(main, bull ? "bull call spread" : "bear put spread", 1, bull ? 1 : -1)
     verticals(bull ? qs.P : qs.C, bull ? "bull put spread" : "bear call spread", -1, bull ? -1 : 1)
   }
-  const candidates = out.sort((a, b) => b.best.expectedReturn - a.best.expectedReturn)
+  const candidates = out.sort((a, b) => b.best.score - a.best.score)
   return { candidates, ...recommend(candidates, setup, A) }
 }
