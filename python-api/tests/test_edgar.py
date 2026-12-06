@@ -239,3 +239,22 @@ def test_build_text_is_incremental_and_scores_lead_and_body(tmp_path, monkeypatc
     assert len(a.lead.split()) == a.n_words < 400 and a.pos > 0 and "tone_body" in df.columns
     monkeypatch.setattr(edgar, "_text_row", lambda a: pytest.fail("re-processed a finished accession"))
     assert len(edgar.build_text(tmp_path, workers=1)) == 2
+
+
+COVER = ("UNITED STATES SECURITIES AND EXCHANGE COMMISSION FORM 8-K CURRENT REPORT Date of Report (Date of earliest "
+         "event reported): April 13, 2020 Check the appropriate box below (see General Instruction A.2.)\n\n"
+         "Item 8.01 Other Events. On April 13 the company declared a dividend, signed a signature page.\n\n"
+         "Item 9.01 Financial Statements and Exhibits.\n\nSIGNATURE\n\nPursuant to the requirements, duly caused.")
+
+
+def test_cover_page_and_signature_block_are_cut_from_a_primary_document():
+    out = edgar.strip_cover(COVER)
+    assert out.startswith("Item 8.01 Other Events.") and out.endswith("Financial Statements and Exhibits.")
+    assert "signature page" in out  # lower-case prose is not the heading
+    assert edgar.strip_cover("No items here at all.") == "No items here at all."
+
+
+def test_exhibit_label_is_stripped_only_at_the_start():
+    assert edgar.strip_label("Exhibit 99.1 News Release Acme") == "News Release Acme"
+    assert edgar.strip_label("EXHIBIT 99 - Acme see Exhibit 99.1") == "Acme see Exhibit 99.1"
+    assert edgar.strip_label("Acme Exhibit 99.1") == "Acme Exhibit 99.1"

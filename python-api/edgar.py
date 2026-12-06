@@ -316,6 +316,20 @@ def lead(text: str, n: int = 400) -> str:
     return " ".join(text.split()[:n])
 
 
+def strip_cover(text: str) -> str:
+    """Primary-document 8-K: from the first Item heading after the cover page to the SIGNATURE heading."""
+    d = re.search(r"date of report", text, re.I)
+    m = re.compile(r"Item\s+\d\.\d{2}", re.I).search(text, d.end() if d else 0)
+    if not m:
+        return text
+    sig = re.compile(r"\bSIGNATURES?\b").search(text, m.end())  # upper case only: body prose says "signature"
+    return text[m.start():sig.start() if sig else None].strip()
+
+
+def strip_label(text: str) -> str:
+    return re.sub(r"(?i)\A\s*exhibit\s+99(\.\d+)?\b[\s.:-]*", "", text)
+
+
 def norm_exhibit(t: str) -> str:
     m = re.match(r"EX-99(?:\.+0*(\d+))?", t or "")
     return t if not m else "EX-99" + (f".{m[1]}" if m[1] else "")
@@ -334,6 +348,7 @@ def _text_row(args):
     try:
         raw = gzip.decompress(Path(path).read_bytes())
         text = doc_text(raw, row["exhibit_file"]) or ""
+        text = strip_cover(text) if row["exhibit_type"] == "8-K" else strip_label(text)
         words = text.split()
         head, body = " ".join(words[:400]), " ".join(words[:BODY_WORDS])
         a, b = tone.score(head, LM), tone.score(body, LM)
