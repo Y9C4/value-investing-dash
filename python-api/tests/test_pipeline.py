@@ -63,3 +63,11 @@ def test_a_raising_stage_hides_the_exception_message(monkeypatch):
 
     assert res["failed"] is True
     assert "hunter2" not in str(res)
+
+
+def test_collect_iv_surface_reports_the_collector_exit_code(monkeypatch):
+    monkeypatch.setattr(pipeline.iv_surface, "main", lambda argv: 1)
+    res = pipeline.collect_iv_surface()
+    assert res["exit_code"] == 1 and res["failed"]
+    monkeypatch.setattr(pipeline.iv_surface, "main", lambda argv: 0)
+    assert not pipeline.collect_iv_surface()["failed"]
