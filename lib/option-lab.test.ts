@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { ANNUALISE, addSessions, bsPrice, cautiousReturn, evaluate, hasEdge, holdCurve, pickRecommended, returnPerRisk, search } from "./option-lab.ts"
+import { ANNUALISE, addSessions, bsPrice, cautiousReturn, evaluate, growthPerSession, hasEdge, holdCurve, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
 import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
 
 const SPOT = 100
@@ -298,7 +298,7 @@ test("recommended is the best liquid candidate without assignment risk, with a r
   const top = candidates[0]
   if (recommended === top) {
     const next = candidates[1]
-    assert.ok(reason.includes(`${(top.best.score * ANNUALISE).toFixed(2)} against ${(next.best.score * ANNUALISE).toFixed(2)}`) && reason.includes(`(${next.structure} ${next.legs.map((l) => `$${l.strike}`).join("/")}, `))
+    assert.ok(reason.includes(`${sharpeEquivalent(top.best.score).toFixed(2)} against ${sharpeEquivalent(next.best.score).toFixed(2)}`) && reason.includes(`(${next.structure} ${next.legs.map((l) => `$${l.strike}`).join("/")}, `))
   }
 
   const thin = search(setup(), quotes.map((q) => ({ ...q, openInterest: 20 })), { minOpenInterest: 1 })
@@ -394,15 +394,61 @@ test("search names the missing beta when unhedged, and still prices when hedged"
   assert.ok(hedged.candidates.length > 0 && hedged.candidates.every((c) => Number.isFinite(c.best.expectedReturn)))
 })
 
-test("a lower sd ranks first at equal expected return, and a shorter hold at equal return per risk", () => {
-  assert.ok(returnPerRisk(0.1, 0.2, 10) > returnPerRisk(0.1, 0.4, 10))
-  assert.ok(Math.abs(returnPerRisk(0.1, 0.2, 4) - 0.25) < 1e-12)
-  // Same expected return over sd, twice the sessions: the shorter hold scores higher.
-  assert.ok(returnPerRisk(0.1, 0.2, 5) > returnPerRisk(0.2, 0.4, 20))
-  assert.equal(returnPerRisk(-0.05, 0, 5), -0.05)
+const normalNodes = (mean: number, sd: number) => {
+  const z = Array.from({ length: 41 }, (_, i) => -3 + i * 0.15)
+  const w = z.map((x) => Math.exp(-x * x / 2))
+  const t = w.reduce((a, b) => a + b, 0)
+  return { R: z.map((x) => mean + sd * x), W: w.map((x) => x / t) }
+}
+
+test("growth per session does not depend on the unit of the return, since the best size rescales", () => {
+  const R = [-0.4, 0.1, 1.5]
+  const W = [0.4, 0.4, 0.2]
+  const base = growthPerSession(R, W, 3)
+  assert.ok(base > 0)
+  for (const k of [0.5, 2]) assert.ok(Math.abs(growthPerSession(R.map((r) => r * k), W, 3) / base - 1) < 1e-6)
 })
 
-test("the optimal hold is the one with the best return per unit of risk, not the best expected return", () => {
+test("on a narrow symmetric distribution the Sharpe-equivalent matches expected return over sd and root hold", () => {
+  const h = 4
+  const { R, W } = normalNodes(0.01, 0.05)
+  const mean = R.reduce((a, r, i) => a + W[i] * r, 0)
+  const sd = Math.sqrt(R.reduce((a, r, i) => a + W[i] * (r - mean) ** 2, 0))
+  const direct = (mean / (sd * Math.sqrt(h))) * ANNUALISE
+  assert.ok(Math.abs(sharpeEquivalent(growthPerSession(R, W, h)) / direct - 1) < 0.02)
+})
+
+test("a total-loss node gives a finite score", () => {
+  const score = growthPerSession([-1, 0.25], [0.15, 0.85], 1)
+  assert.ok(Number.isFinite(score) && score > 0)
+})
+
+test("a rare total loss costs more than the Sharpe ratio says: a skewed call outranks a credit-spread-like payoff", () => {
+  const spread = { R: [-1, 0.25], W: [0.15, 0.85] }
+  const call = { R: [-0.6, 0.1, 2], W: [0.5, 0.3, 0.2] }
+  const sharpe = ({ R, W }: typeof spread) => {
+    const m = R.reduce((a, r, i) => a + W[i] * r, 0)
+    return m / Math.sqrt(R.reduce((a, r, i) => a + W[i] * (r - m) ** 2, 0))
+  }
+  assert.ok(sharpe(spread) > sharpe(call))
+  assert.ok(growthPerSession(call.R, call.W, 1) > growthPerSession(spread.R, spread.W, 1))
+})
+
+test("no expected return gives a negative score that sorts below every real candidate, and keeps its order", () => {
+  const bad = growthPerSession([-0.5, 0.4], [0.5, 0.5], 5)
+  const worse = growthPerSession([-0.6, 0.4], [0.5, 0.5], 5)
+  assert.ok(bad < 0 && worse < bad)
+  assert.ok(bad < growthPerSession([-1, 0.25], [0.15, 0.85], 20))
+  assert.ok(sharpeEquivalent(bad) < 0 && sharpeEquivalent(worse) < sharpeEquivalent(bad))
+})
+
+test("a deep out-of-the-money call has a finite score at 41 nodes", () => {
+  const expiry = "2027-03-19"
+  const r = evaluate(setup({ curve: Array.from({ length: 61 }, (_, d) => 0.001 * d) }), [leg("C", 140, 1, expiry, 0.3, 0.02)], expiry, 10, { rvRatio: 1, hedgeMarket: true })
+  assert.ok(Number.isFinite(r.score) && Number.isFinite(sharpeEquivalent(r.score)))
+})
+
+test("the optimal hold is the one with the best growth per session, not the best expected return", () => {
   const expiry = "2027-03-19"
   // The drift keeps growing, so the longest hold earns most but ties up capital for more risk.
   const curve = Array.from({ length: 61 }, (_, d) => (d <= 1 ? 0 : 0.002 * (d - 1)))
@@ -422,5 +468,4 @@ test("sd of a deep in-the-money call matches the lognormal standard deviation of
   const s = 0.3 * Math.sqrt(t)
   const direct = (SPOT * Math.exp(RATE * t) * Math.sqrt(Math.exp(s * s) - 1)) / r.entryCost
   assert.ok(Math.abs(r.sd / direct - 1) < 0.01, `${r.sd} vs ${direct}`)
-  assert.ok(Math.abs(r.score - r.expectedReturn / (r.sd * Math.sqrt(h))) < 1e-12)
 })

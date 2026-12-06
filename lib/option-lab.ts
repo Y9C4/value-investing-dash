@@ -63,7 +63,7 @@ export type Result = {
   returnPerSession: number
   /** Standard deviation of the return on capital at risk over the exit nodes, floored at -100%. */
   sd: number
-  /** Expected return / (sd * sqrt(h)); ranks like an annualised Sharpe ratio. */
+  /** Size-optimised growth per session (see growthPerSession); show it with sharpeEquivalent. */
   score: number
   probProfit: number
   p10: number
@@ -162,6 +162,7 @@ const W = (() => {
 const SZ = new Float64Array(N)
 const EZ = new Float64Array(N)
 const FULL = new Float64Array(N)
+const RR = new Float64Array(N)
 const ALT = new Float64Array(N)
 
 /** Standard normal CDF, double precision (West 2005 after Hart 1968), given e = exp(-x^2/2). */
@@ -262,12 +263,37 @@ function quantile(vals: Float64Array, q: number, hs: number, entry: number, cap:
   return Math.max(-1, (vals[asc ? N - 1 : 0] - hs - entry) / cap)
 }
 
-/** Sessions per year: `score * ANNUALISE` is the annualised, Sharpe-like figure shown to people. */
+/** Sessions per year, for showing the score as an annualised Sharpe-equivalent. */
 export const ANNUALISE = Math.sqrt(252)
 
-/** Return per unit of risk per session; with zero sd it is the return itself, which keeps the sign. */
-export const returnPerRisk = (expectedReturn: number, sd: number, h: number) =>
-  sd < 1e-9 ? expectedReturn : expectedReturn / (sd * Math.sqrt(h))
+const RHO = 2
+
+/** Certainty-equivalent log growth per session at the best position size for relative risk aversion RHO (2 is about half Kelly). */
+export function growthPerSession(R: ArrayLike<number>, W: ArrayLike<number>, h: number) {
+  let mean = 0
+  let worst = 0
+  for (let i = 0; i < R.length; i++) {
+    mean += W[i] * R[i]
+    worst = Math.min(worst, R[i])
+  }
+  if (mean <= 0) return mean / h // no edge: negative, so it sorts below every real candidate
+  // shortcut: with no losing node the trade is an arbitrage, so size is capped at 10 rather than infinite; revisit if such quotes appear
+  let lo = 0
+  let hi = worst < 0 ? (1 / -worst) * (1 - 1e-9) : 10
+  for (let k = 0; k < 40; k++) {
+    const f = (lo + hi) / 2
+    let d = 0
+    for (let i = 0; i < R.length; i++) d += W[i] * R[i] / (1 + f * R[i]) ** RHO
+    if (d > 0) lo = f
+    else hi = f
+  }
+  let m = 0
+  for (let i = 0; i < R.length; i++) m += W[i] * (1 + lo * R[i]) ** (1 - RHO)
+  return Math.log(m) / (1 - RHO) / h
+}
+
+/** The score as an annualised Sharpe-equivalent: matches E[R]/(sd*sqrt(h)) on a near-normal trade, keeps the sign. */
+export const sharpeEquivalent = (score: number) => Math.sign(score) * Math.sqrt(2 * RHO * Math.abs(score)) * ANNUALISE
 
 function setNodes(s: number) {
   for (let i = 0; i < N; i++) {
@@ -373,8 +399,11 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
 
   let rMean = 0
   let rVar = 0
-  for (let i = 0; i < N; i++) rMean += W[i] * Math.max(-1, (FULL[i] - hs - entry) / cap)
-  for (let i = 0; i < N; i++) rVar += W[i] * (Math.max(-1, (FULL[i] - hs - entry) / cap) - rMean) ** 2
+  for (let i = 0; i < N; i++) {
+    RR[i] = Math.max(-1, (FULL[i] - hs - entry) / cap)
+    rMean += W[i] * RR[i]
+  }
+  for (let i = 0; i < N; i++) rVar += W[i] * (RR[i] - rMean) ** 2
   const sd = Math.sqrt(rVar)
   const expectedReturn = net / cap
   const clamp = (x: number) => Math.min(1, Math.max(0, x))
@@ -391,7 +420,7 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     expectedReturn,
     returnPerSession: expectedReturn / h,
     sd,
-    score: returnPerRisk(expectedReturn, sd, h),
+    score: growthPerSession(RR, W, h),
     probProfit,
     p10: quantile(FULL, 0.1, hs, entry, cap),
     p50: quantile(FULL, 0.5, hs, entry, cap),
@@ -489,7 +518,7 @@ function recommend(ranked: Candidate[], setup: Setup, A: Assumptions): { recomme
     return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but ${pct(cautious)} with the drift at the cautious end of its 95% interval` }
   }
   recommended.recommended = true
-  const score = (c: Candidate) => (c.best.score * ANNUALISE).toFixed(2)
+  const score = (c: Candidate) => sharpeEquivalent(c.best.score).toFixed(2)
   if (recommended !== top) {
     const why = [top.best.liquidity < 40 && "is thinly traded", top.best.flags.includes("assignment risk") && "has a short leg in the money"].filter(Boolean).join(" and ")
     return { recommended, reason: `Best return per unit of risk among liquid trades with no assignment risk. The top-ranked trade (${name(top)}) scores ${score(top)} against ${score(recommended)} but ${why}.` }
