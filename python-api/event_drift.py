@@ -50,7 +50,7 @@ def attach_paths(px: pd.DataFrame, ev: pd.DataFrame, reports: dict | None = None
         n0 = np.searchsorted(dates, d)
         ok = (n0 >= 2) & (n0 < len(dates))
         ok[ok] = (dates[n0[ok]] - d[ok]) < np.timedelta64(7, "D")  # a gap this long is no session for the event
-        g, n0 = g[ok], n0[ok]
+        g, n0, d = g[ok], n0[ok], d[ok]  # d too: the reports cap below is indexed by event
         idx = n0[:, None] + np.arange(-1, PATH_LEN - 1)
         path = np.where(idx < len(dates), car[np.minimum(idx, len(dates) - 1)] - car[n0 - 2][:, None], np.nan)
         if reports is not None and tk in reports:
