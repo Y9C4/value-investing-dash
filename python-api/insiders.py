@@ -23,7 +23,7 @@ import edgar
 PAGE = "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets"
 DOC_TYPES = ("4", "4/A", "5")
 CODES = ("P", "S")  # open-market purchase and sale
-COLUMNS = ["ticker", "issuer_cik", "accession", "doc_type", "filing_date", "owner_cik", "is_director", "is_officer",
+COLUMNS = ["ticker", "issuer_cik", "accession", "trans_sk", "doc_type", "filing_date", "owner_cik", "is_director", "is_officer",
            "trans_date", "code", "shares", "price", "acquired_disposed"]
 
 
@@ -33,7 +33,8 @@ def cache_dir() -> Path:
 
 def zip_urls(page: str) -> dict[str, str]:
     """quarter -> zip URL; the path prefix changed in 2026, so the links are read off the page, not built."""
-    return {q: "https://www.sec.gov" + p for p, q in re.findall(r'href="(/files/[^"]*?/(\d{4}q\d)_form345\.zip)"', page)}
+    return {q: p if p.startswith("http") else "https://www.sec.gov" + p
+            for p, q in re.findall(r'href="((?:https://www\.sec\.gov)?/files/[^"]*?/(\d{4}q\d)_form345\.zip)"', page)}
 
 
 def tsv(zf: zipfile.ZipFile, name: str, cols: list[str]) -> pd.DataFrame:
@@ -47,7 +48,7 @@ def extract(path: Path, cik_to_ticker: dict[int, str]) -> pd.DataFrame:
         sub = tsv(zf, "SUBMISSION.tsv", ["ACCESSION_NUMBER", "FILING_DATE", "DOCUMENT_TYPE", "ISSUERCIK"])
         sub["issuer_cik"] = pd.to_numeric(sub.ISSUERCIK, errors="coerce")
         sub = sub[sub.DOCUMENT_TYPE.isin(DOC_TYPES) & sub.issuer_cik.isin(cik_to_ticker)]
-        tr = tsv(zf, "NONDERIV_TRANS.tsv", ["ACCESSION_NUMBER", "TRANS_DATE", "TRANS_CODE", "TRANS_SHARES",
+        tr = tsv(zf, "NONDERIV_TRANS.tsv", ["ACCESSION_NUMBER", "NONDERIV_TRANS_SK", "TRANS_DATE", "TRANS_CODE", "TRANS_SHARES",
                                             "TRANS_PRICEPERSHARE", "TRANS_ACQUIRED_DISP_CD"])
         tr = tr[tr.TRANS_CODE.isin(CODES) & tr.ACCESSION_NUMBER.isin(sub.ACCESSION_NUMBER)]
         own = tsv(zf, "REPORTINGOWNER.tsv", ["ACCESSION_NUMBER", "RPTOWNERCIK", "RPTOWNER_RELATIONSHIP"])
@@ -55,7 +56,7 @@ def extract(path: Path, cik_to_ticker: dict[int, str]) -> pd.DataFrame:
     df = tr.merge(sub, on="ACCESSION_NUMBER").merge(own, on="ACCESSION_NUMBER")
     out = pd.DataFrame({
         "ticker": df.issuer_cik.astype(int).map(cik_to_ticker), "issuer_cik": df.issuer_cik.astype("int64"),
-        "accession": df.ACCESSION_NUMBER, "doc_type": df.DOCUMENT_TYPE,
+        "accession": df.ACCESSION_NUMBER, "trans_sk": df.NONDERIV_TRANS_SK, "doc_type": df.DOCUMENT_TYPE,
         "filing_date": pd.to_datetime(df.FILING_DATE, format="%d-%b-%Y", errors="coerce"),
         "owner_cik": pd.to_numeric(df.RPTOWNERCIK, errors="coerce"),
         "is_director": df.RPTOWNER_RELATIONSHIP.str.contains("Director"),
@@ -98,23 +99,40 @@ def cik_map(client: edgar.Client, tickers: list[str]) -> dict[int, str]:
     return out
 
 
+def load_quarter(client: edgar.Client, q: str, url: str, root: Path, cmap: dict[int, str]) -> tuple[pd.DataFrame, int]:
+    """(rows, bytes downloaded); a cached zip that will not extract is dropped and fetched once more."""
+    zp, got = root / f"{q}.zip", 0
+    for attempt in range(2):
+        if not zp.exists():
+            got += download(client, url, zp)
+        try:
+            return extract(zp, cmap), got
+        except Exception as e:
+            zp.unlink(missing_ok=True)
+            if attempt:
+                raise RuntimeError(f"{q}: the zip does not extract even after a fresh download") from e
+
+
 def fetch(client: edgar.Client, tickers: list[str], root: Path, since: str) -> pd.DataFrame:
     (root / "parts").mkdir(parents=True, exist_ok=True)
     cmap = cik_map(client, tickers)
-    urls = {q: u for q, u in zip_urls(client.get(PAGE).text).items() if q >= since}
+    r = client.get(PAGE)
+    r.raise_for_status()
+    found = zip_urls(r.text)
+    if not found:
+        raise RuntimeError("no form345 zip links on the data-sets page: its layout has changed")
+    urls = {q: u for q, u in found.items() if q >= since}
     total = 0
     for q, url in sorted(urls.items()):
         part = root / "parts" / f"{q}.parquet"
         if part.exists():
             continue
-        zp = root / f"{q}.zip"
-        size = download(client, url, zp) if not zp.exists() else zp.stat().st_size
-        df = extract(zp, cmap)
+        df, size = load_quarter(client, q, url, root, cmap)
         df.to_parquet(part.with_suffix(".tmp"), index=False)
         os.replace(part.with_suffix(".tmp"), part)
-        zp.unlink()
+        (root / f"{q}.zip").unlink()
         total += size
-        print(f"{q}: {size / 1e6:.1f} MB zip, {len(df)} rows", file=sys.stderr)
+        print(f"{q}: {size / 1e6:.1f} MB downloaded, {len(df)} rows", file=sys.stderr)
     parts = [pd.read_parquet(p) for p in sorted((root / "parts").glob("*.parquet"))]
     out = pd.concat(parts, ignore_index=True)[COLUMNS]
     out.to_parquet(root / "insider_trades.parquet", index=False)

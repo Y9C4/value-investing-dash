@@ -54,7 +54,8 @@ def test_independent_grade_matches_classify():
 
 def rows(spec):
     """(ticker, session index of the filing, owner, grade, dollars)"""
-    return pd.DataFrame([{"ticker": t, "filing_date": DATES[i], "owner_cik": o, "year": 2018, "grade": g, "dollars": d} for t, i, o, g, d in spec])
+    return pd.DataFrame([{"ticker": t, "filing_date": DATES[i], "accession": f"{t}-{i}-{o}", "owner_cik": o, "grp": o, "year": 2018, "grade": g, "dollars": d}
+                         for t, i, o, g, d in spec], columns=["ticker", "filing_date", "accession", "owner_cik", "grp", "year", "grade", "dollars"]).astype({"filing_date": "datetime64[ns]"})
 
 
 def test_purchases_within_five_sessions_of_the_first_merge_and_the_next_starts_a_new_event():
@@ -89,9 +90,9 @@ def fake_zip(path):
     sub = ["ACCESSION_NUMBER\tFILING_DATE\tDOCUMENT_TYPE\tISSUERCIK\tREMARKS",
            "a1\t05-MAR-2018\t4\t0000320193\t\"quoted\tremark\"", "a2\t05-MAR-2018\t4\t0000000999\t", "a3\t05-MAR-2018\t3\t0000320193\t",
            "a4\t06-MAR-2018\t4\t0000320193\t"]
-    tr = ["ACCESSION_NUMBER\tTRANS_DATE\tTRANS_CODE\tTRANS_SHARES\tTRANS_PRICEPERSHARE\tTRANS_ACQUIRED_DISP_CD\tOTHER",
-          "a1\t01-MAR-2018\tP\t100\t10.5\tA\tx", "a1\t01-MAR-2018\tS\t50\t11\tD\tx", "a1\t01-MAR-2018\tA\t75\t0\tA\tx",
-          "a2\t01-MAR-2018\tP\t100\t10.5\tA\tx", "a3\t01-MAR-2018\tP\t100\t10.5\tA\tx", "a4\t02-MAR-2018\tP\t10\t\tA\tx"]
+    tr = ["ACCESSION_NUMBER\tNONDERIV_TRANS_SK\tTRANS_DATE\tTRANS_CODE\tTRANS_SHARES\tTRANS_PRICEPERSHARE\tTRANS_ACQUIRED_DISP_CD\tOTHER",
+          "a1\t1\t01-MAR-2018\tP\t100\t10.5\tA\tx", "a1\t2\t01-MAR-2018\tS\t50\t11\tD\tx", "a1\t3\t01-MAR-2018\tA\t75\t0\tA\tx",
+          "a2\t4\t01-MAR-2018\tP\t100\t10.5\tA\tx", "a3\t5\t01-MAR-2018\tP\t100\t10.5\tA\tx", "a4\t6\t02-MAR-2018\tP\t10\t\tA\tx"]
     own = ["ACCESSION_NUMBER\tRPTOWNERCIK\tRPTOWNER_RELATIONSHIP\tRPTOWNER_TITLE",
            "a1\t0000000007\tOfficer\tCEO", "a2\t0000000008\tDirector\t", "a3\t0000000009\tDirector\t",
            "a4\t0000000010\tDirector,Officer\tCFO", "a4\t0000000011\tTenPercentOwner\t"]
@@ -104,7 +105,7 @@ def test_extract_keeps_universe_issuers_form_4_and_5_and_open_market_codes_only(
     fake_zip(tmp_path / "z.zip")
     df = insiders.extract(tmp_path / "z.zip", {320193: "AAPL"})
     assert list(df.columns) == insiders.COLUMNS
-    assert sorted(zip(df.accession, df.owner_cik, df.code)) == [("a1", 7, "P"), ("a1", 7, "S"), ("a4", 10, "P"), ("a4", 11, "P")]
+    assert sorted(zip(df.accession, df.owner_cik, df.code, df.trans_sk)) == [("a1", 7, "P", "1"), ("a1", 7, "S", "2"), ("a4", 10, "P", "6"), ("a4", 11, "P", "6")]
     p = df[(df.accession == "a1") & (df.code == "P")].iloc[0]
     assert (p.ticker, p.issuer_cik, p.shares, p.price, p.acquired_disposed) == ("AAPL", 320193, 100, 10.5, "A")
     assert p.filing_date == pd.Timestamp("2018-03-05") and p.trans_date == pd.Timestamp("2018-03-01") and p.is_officer and not p.is_director
@@ -116,6 +117,58 @@ def test_extract_keeps_universe_issuers_form_4_and_5_and_open_market_codes_only(
 def test_zip_urls_reads_both_path_prefixes():
     page = ('<a href="/files/structureddata/data/insider-transactions-data-sets/2025q4_form345.zip">x</a>'
             '<a href="/files/datastandardsinnovation/data/insider-transactions-data-sets/2026q2_form345.zip">y</a>')
+    page += '<a href="https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/2026q3_form345.zip">z</a>'
     assert insiders.zip_urls(page) == {
+        "2026q3": "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/2026q3_form345.zip",
         "2025q4": "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/2025q4_form345.zip",
         "2026q2": "https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/2026q2_form345.zip"}
+
+
+def test_a_joint_filing_is_one_filer_group_and_its_dollars_count_once():
+    def tr(acc, owner, day, sk, shares, price):
+        return {"ticker": "A", "accession": acc, "trans_sk": sk, "owner_cik": owner, "filing_date": DATES[day], "trans_date": DATES[day - 2], "code": "P",
+                "doc_type": "4", "acquired_disposed": "A", "shares": shares, "price": price}
+    t = pd.DataFrame([tr("J", o, 30, sk, sh, pr) for o in (6, 5) for sk, sh, pr in ((1, 100, 10.0), (2, 50, 20.0))]  # both owners report both lines
+                     + [tr("K", 5, 32, 3, 10, 10.0)]                                                                 # the same insider files again
+                     + [tr("L", 7, 33, 4, 1, 100.0)])
+    t["filing_date"] = t.filing_date.where(t.filing_date >= idr.FROM, pd.Timestamp("2018-03-01"))
+    r = idr.purchases(t, pd.DataFrame(columns=["ticker", "owner_cik", "year", "grade"]), "P")
+    assert len(r) == 4 and r.dollars.sum() == 100 * 10 + 50 * 20 + 100 + 100
+    assert r[(r.accession == "J") & (r.owner_cik == 6)].dollars.iloc[0] == 0
+    ev = idr.merge_events(r, DATES.to_numpy())
+    assert len(ev) == 1 and ev.n_insiders[0] == 2 and ev.dollars[0] == 2200  # groups 5 (J and K) and 7
+
+
+def test_a_corrupt_cached_zip_is_redownloaded_once_and_only_new_bytes_are_counted(tmp_path, monkeypatch):
+    (tmp_path / "2018q1.zip").write_bytes(b"not a zip")
+
+    def download(client, url, dest):
+        fake_zip(dest)
+        return dest.stat().st_size
+    monkeypatch.setattr(insiders, "download", download)
+    df, got = insiders.load_quarter(None, "2018q1", "u", tmp_path, {320193: "AAPL"})
+    assert len(df) == 4 and got == (tmp_path / "2018q1.zip").stat().st_size
+    df, got = insiders.load_quarter(None, "2018q1", "u", tmp_path, {320193: "AAPL"})  # a good cached zip: no download
+    assert len(df) == 4 and got == 0
+
+
+def test_a_zip_that_fails_twice_raises_naming_the_quarter(tmp_path, monkeypatch):
+    def download(client, url, dest):
+        dest.write_bytes(b"still not a zip")
+        return 15
+    monkeypatch.setattr(insiders, "download", download)
+    try:
+        insiders.load_quarter(None, "2019q2", "u", tmp_path, {})
+    except RuntimeError as e:
+        assert "2019q2" in str(e)
+    else:
+        raise AssertionError("no error")
+
+
+def test_with_paths_keeps_nan_drift_columns_when_no_event_has_prices():
+    px = cd.benchmark(ed.abnormal_returns(pd.concat([pd.DataFrame({"ticker": ed.BENCH, "date": DATES, "close": 100.0, "adj_close": 100.0}),
+                                                     pd.DataFrame({"ticker": "A", "date": DATES, "close": 100.0, "adj_close": 100.0})], ignore_index=True)))
+    for spec in ([], [("Z", 10, 1, "opportunistic", 1)]):  # no events at all; an event of a ticker without prices
+        out = idr.with_paths(px, idr.merge_events(rows(spec), DATES.to_numpy()), {})
+        assert out.empty and {"drift_20", "drift_60", "drift_20_known", "drift_60_known", "day0_known"} <= set(out.columns)
+        assert cd.stat(out.assign(quarter=pd.PeriodIndex([], freq="Q")), "drift_20")[2] == 0

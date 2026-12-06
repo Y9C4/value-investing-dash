@@ -42,17 +42,21 @@ def classify(trades: pd.DataFrame) -> pd.DataFrame:
 
 
 def purchases(trades: pd.DataFrame, grades: pd.DataFrame, code: str) -> pd.DataFrame:
-    """One row per (ticker, filing date, owner) of Form 4 open-market purchases (code P) or sales (S) since FROM, with dollars and grade."""
+    """One row per (ticker, filing, owner) of Form 4 open-market purchases (code P) or sales (S) since FROM, with grade.
+    A joint filing is one filer group `grp` (its lowest owner CIK) and its dollars count once, on that owner's row."""
     side = "A" if code == "P" else "D"
     t = trades[(trades.code == code) & (trades.doc_type == "4") & (trades.acquired_disposed == side) & (trades.filing_date >= FROM)]
-    t = t.assign(dollars=(t.shares * t.price).fillna(0), year=t.filing_date.dt.year)
-    r = t.groupby(["ticker", "filing_date", "owner_cik", "year"], as_index=False).dollars.sum()
+    t = t.assign(year=t.filing_date.dt.year, grp=t.groupby("accession").owner_cik.transform("min"))
+    # each owner of a joint filing repeats the transaction, so dollars come from one row per (accession, transaction)
+    tx = t.drop_duplicates(["accession", "trans_sk"])
+    dollars = (tx.shares * tx.price).fillna(0).groupby(tx.accession).sum()
+    r = t.drop_duplicates(["ticker", "filing_date", "accession", "owner_cik"])[["ticker", "filing_date", "accession", "owner_cik", "year", "grp"]]
     r = r.merge(grades, on=["ticker", "owner_cik", "year"], how="left")
-    return r.assign(grade=r.grade.fillna("unclassified"))
+    return r.assign(grade=r.grade.fillna("unclassified"), dollars=np.where(r.owner_cik == r.grp, r.accession.map(dollars), 0.0))
 
 
 def merge_events(rows: pd.DataFrame, sessions: np.ndarray) -> pd.DataFrame:
-    """Same-ticker rows within MERGE sessions of the event's first one are one event (n_insiders, dollars, `last` filing date).
+    """Same-ticker rows within MERGE sessions of the event's first one are one event (n_insiders = filer groups, dollars, `last` filing date).
     Grade is the best among the first filing date's owners and `date` is the day after it, so nothing later than the entry is used."""
     r = rows.assign(pos=np.searchsorted(sessions, rows.filing_date.to_numpy("datetime64[ns]"), side="right")).sort_values(["ticker", "pos"])
     eid, anchor, last_t, n = np.empty(len(r), int), 0, None, -1
@@ -64,7 +68,7 @@ def merge_events(rows: pd.DataFrame, sessions: np.ndarray) -> pd.DataFrame:
     first = r.groupby("eid").filing_date.transform("min")
     g = r.groupby("eid")
     ev = pd.DataFrame({"ticker": g.ticker.first(), "filed": g.filing_date.min(), "last": g.filing_date.max(),
-                       "n_insiders": g.owner_cik.nunique(), "dollars": g.dollars.sum(),
+                       "n_insiders": g.grp.nunique(), "dollars": g.dollars.sum(),
                        "rank": r[r.filing_date == first].groupby("eid")["rank"].max()}).reset_index()
     ev["grade"] = ev["rank"].map({v: k for k, v in RANK.items()})
     ev["date"] = ev.filed + pd.Timedelta(days=1)  # attach_paths takes the first session on or after it: strictly after the filing date
@@ -73,10 +77,13 @@ def merge_events(rows: pd.DataFrame, sessions: np.ndarray) -> pd.DataFrame:
 
 
 def with_paths(px: pd.DataFrame, ev: pd.DataFrame, reports: dict) -> pd.DataFrame:
-    """Paths from the first filing, plus drift_*_known from the day after the last filing (when a cluster's size is known)."""
+    """Paths from the first filing, plus day0_known and drift_*_known from the day after the last filing (when a cluster's size is known)."""
     a = ed.attach_paths(px, ev, reports)
+    if a.empty:  # no event has prices: keep the columns, no rows
+        return ev.iloc[:0].assign(**{c: np.nan for c in ("day0_known", "drift_20", "drift_60", "drift_20_known", "drift_60_known")})
     k = ed.attach_paths(px, ev.assign(date=ev["last"] + pd.Timedelta(days=1)), reports)
-    k = k[["eid", "drift_20", "drift_60"]].rename(columns={"drift_20": "drift_20_known", "drift_60": "drift_60_known"})
+    k = k.reindex(columns=["eid", "day0", "drift_20", "drift_60"]).rename(
+        columns={"day0": "day0_known", "drift_20": "drift_20_known", "drift_60": "drift_60_known"})
     return a.merge(k, on="eid", how="left")
 
 
@@ -95,12 +102,14 @@ def check(trades: pd.DataFrame, rows: pd.DataFrame, ev: pd.DataFrame, sessions: 
     f: list[str] = []
     if n := int((ev.day0 <= ev.filed).sum()):
         f.append(f"look-ahead: {n} events have day 0 on or before the filing date")
+    if n := int((ev.day0_known <= ev["last"]).sum()):
+        f.append(f"look-ahead: {n} clusters enter on or before their last filing date")
+    if n := int(trades.duplicated(["accession", "trans_sk", "owner_cik"]).sum()):
+        f.append(f"{n} duplicate (accession, transaction, owner) rows in the trades")
     by = {k: list(zip(g.trans_date, g.filing_date)) for k, g in trades.groupby(["ticker", "owner_cik"])}
     bad = sum(owner_grade(by, tk, o, y) != g for tk, o, y, g in zip(rows.ticker, rows.owner_cik, rows.filing_date.dt.year, rows.grade))
     if bad:
         f.append(f"{bad} of {len(rows)} grades differ from the independent recomputation")
-    if n := int((rows.groupby(["ticker", "filing_date", "owner_cik"]).size() > 1).sum()):
-        f.append(f"{n} duplicate (ticker, filing, owner) rows")
     pos = pd.Series(np.searchsorted(sessions, ev.filed.to_numpy("datetime64[ns]"), side="right"), index=ev.index)
     gap = pos.groupby(ev.ticker).diff()  # events are in time order within a ticker
     if n := int((gap <= MERGE).sum()):
@@ -130,18 +139,19 @@ def main() -> int:
     reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
     grades = classify(trades)
     rows = {c: purchases(trades, grades, c) for c in "PS"}
-    ev = {c: with_paths(px, merge_events(rows[c], sessions), reports) for c in "PS"}
+    merged = {c: merge_events(rows[c], sessions) for c in "PS"}
+    ev = {c: with_paths(px, merged[c], reports) for c in "PS"}
     buys, sells = ev["P"], ev["S"]
     opp = buys[buys.grade == "opportunistic"]
     print("# Study C: opportunistic insider buys (H-C1), abnormal vs the equal-weighted universe mean, sums of daily ARs\n")
-    print(f"Trades: {len(trades)} P/S rows, {trades.ticker.nunique()} tickers, {trades.filing_date.min():%Y-%m} to {trades.filing_date.max():%Y-%m}; "
-          f"{len(grades)} insider-years classified.\n")
-    print("## Events per grade (purchases merged within 5 sessions; from 2015, with prices)\n")
-    print("| side | grade | events | with full drift_20 | with full drift_60 |\n|---|---|---|---|---|")
-    for name, e in (("buy", buys), ("sell", sells)):
+    print("## Events per grade (Form 4 purchases or sales by the same ticker within 5 sessions of the first are one event; filed from 2015)\n")
+    print("| side | grade | events | with prices | drift_20 observed | drift_60 observed (path not cut by the next report) |\n|---|---|---|---|---|---|")
+    for name, c, e in (("buy", "P", buys), ("sell", "S", sells)):
         for g in RANK:
             m = e.grade == g
-            print(f"| {name} | {g} | {int(m.sum())} | {int(e.drift_20[m].notna().sum())} | {int(e.drift_60[m].notna().sum())} |")
+            print(f"| {name} | {g} | {int((merged[c].grade == g).sum())} | {int(m.sum())} | {int(e.drift_20[m].notna().sum())} | {int(e.drift_60[m].notna().sum())} |")
+    print(f"\nInput: {len(trades)} P/S trade rows (Forms 4, 4/A, 5; {trades.ticker.nunique()} tickers, {trades.filing_date.min():%Y-%m} to "
+          f"{trades.filing_date.max():%Y-%m}); {len(grades)} insider-years classified as routine or opportunistic.")
     print("\n## H-C1 primary (drift_20 from the close of day +1, mean AR %, quarter-clustered t)\n")
     print("| hypothesis | mean % | t | n | quarters | verdict |\n|---|---|---|---|---|---|")
     print(_row("H-C1 opportunistic buys (> 0)", cd.stat(opp, "drift_20"), 1))
