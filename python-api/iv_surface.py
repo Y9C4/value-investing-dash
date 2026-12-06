@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -24,6 +26,10 @@ import edgar
 TARGET_DTE, MAX_FAIL, TOLERANCE = 30, 0.10, 0.03  # days; failed share of tickers; how far K/S may sit from its target
 COLUMNS = ("ticker", "date", "expiry", "spot", "atm_call_iv", "atm_put_iv", "otm_put_iv", "otm_call_iv",
            "call_oi", "put_oi", "call_vol", "put_vol")
+# thin reruns must not null good data: every IV, interest and volume column keeps its stored value when the new one is null
+UPSERT = ("insert into drift.iv_surface_daily (" + ", ".join(COLUMNS) + ") values (" + ", ".join(["%s"] * len(COLUMNS)) + ")"
+          " on conflict (ticker, date) do update set expiry = excluded.expiry, spot = excluded.spot, "
+          + ", ".join(f"{c} = coalesce(excluded.{c}, drift.iv_surface_daily.{c})" for c in COLUMNS[4:]))
 log = logging.getLogger(__name__)
 
 
@@ -53,10 +59,12 @@ def build_row(ticker: str, day: date, expiry: str, spot: float, rate: float, cal
     tau = (date.fromisoformat(expiry) - day).days / 365
     live = lambda qs: [q for q in qs if q["bid"] > 0 and q["ask"] >= q["bid"]]
     qc, qp = live(calls), live(puts)
+    put_at = {q["strike"]: q for q in qp}
+    atm = nearest_strike([q for q in qc if q["strike"] in put_at], spot, 1.0)  # one strike quoted on both sides
     row = {
         "ticker": ticker, "date": day, "expiry": date.fromisoformat(expiry), "spot": spot,
-        "atm_call_iv": _iv("C", nearest_strike(qc, spot, 1.0), spot, rate, tau),
-        "atm_put_iv": _iv("P", nearest_strike(qp, spot, 1.0), spot, rate, tau),
+        "atm_call_iv": _iv("C", atm, spot, rate, tau),
+        "atm_put_iv": _iv("P", atm and put_at[atm["strike"]], spot, rate, tau),
         "otm_put_iv": _iv("P", nearest_strike(qp, spot, 0.95), spot, rate, tau),
         "otm_call_iv": _iv("C", nearest_strike(qc, spot, 1.05), spot, rate, tau),
         "call_oi": _total(calls, "openInterest"), "put_oi": _total(puts, "openInterest"),
@@ -75,21 +83,31 @@ def iv_spread(row: dict) -> float | None:
     return None if row["atm_call_iv"] is None or row["atm_put_iv"] is None else row["atm_call_iv"] - row["atm_put_iv"]
 
 
+def _retry(fn, *args):
+    """fn(*args), retried with 1s then 2s backoff on any Yahoo failure (429, dropped connection); the third failure raises."""
+    for attempt in range(3):
+        try:
+            return fn(*args)
+        except Exception:  # noqa: BLE001 - yfinance raises requests, curl and its own rate-limit errors
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
 def fetch_row(ticker: str, rate: float, client=yf.Ticker) -> dict:
     """Fetch one ticker's expiry nearest 30 DTE and build its row; raises when Yahoo or the quotes give nothing."""
     tk = client(ticker)
-    expiries = list(tk.options)
+    expiries = list(_retry(lambda: tk.options))
     # the chain's own quote time dates the row, as drift.atm_iv_rows does
-    first = tk.option_chain(expiries[0]) if expiries else None
+    first = _retry(tk.option_chain, expiries[0]) if expiries else None
     if first is None:
         raise ValueError("no listed expiries")
-    under = first.underlying
-    day = datetime.fromtimestamp(under["regularMarketTime"], tz=timezone.utc).astimezone(ZoneInfo(drift.NEW_YORK)).date()
+    day = datetime.fromtimestamp(first.underlying["regularMarketTime"], tz=timezone.utc).astimezone(ZoneInfo(drift.NEW_YORK)).date()
     expiry = nearest_expiry(expiries, day)
     if expiry is None:
         raise ValueError("no live expiry")
-    chain = first if expiry == expiries[0] else tk.option_chain(expiry)
-    row = build_row(ticker, day, expiry, float(under["regularMarketPrice"]), rate,
+    chain = first if expiry == expiries[0] else _retry(tk.option_chain, expiry)
+    row = build_row(ticker, day, expiry, float(chain.underlying["regularMarketPrice"]), rate,
                     chain.calls.to_dict("records"), chain.puts.to_dict("records"))
     if row is None:
         raise ValueError(f"no usable quotes at {expiry}")
@@ -111,6 +129,12 @@ def collect(tickers: list[str], rate: float, client=yf.Ticker) -> tuple[list[dic
     return rows, len(results) - len(rows)
 
 
+def write(conn, rows: list[dict]) -> None:
+    with conn.cursor() as cur:
+        cur.executemany(UPSERT, [tuple(r[c] for c in COLUMNS) for r in rows])
+    conn.commit()
+
+
 def exit_code(failed: int, total: int) -> int:
     """0, or 1 (partial) when more than 10% of tickers failed or there was nothing to collect."""
     return 1 if total == 0 or failed / total > MAX_FAIL else 0
@@ -123,16 +147,16 @@ def main(argv: list[str] | None = None, client=yf.Ticker) -> int:
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     tickers = a.tickers.split(",") if a.tickers else edgar.universe()
-    conn = dw.connect()
-    rate = drift._short_rate(conn)
+    with closing(dw.connect()) as conn:  # closed before the minutes-long Yahoo fetch, which would outlive an idle connection
+        rate = drift._short_rate(conn)
     rows, failed = collect(tickers, rate, client)
     if a.dry_run:
         for r in rows:
             print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}
                   | {"skew": skew(r), "iv_spread": iv_spread(r)})
     elif rows:
-        dw.upsert(conn, "drift.iv_surface_daily", COLUMNS, ("ticker", "date"), [tuple(r[c] for c in COLUMNS) for r in rows])
-    conn.close()
+        with closing(dw.connect()) as conn:
+            write(conn, rows)
     print(f"{len(rows)} rows, {failed} failed of {len(tickers)}, rate {rate:.4f}", file=sys.stderr)
     return exit_code(failed, len(tickers))
 
