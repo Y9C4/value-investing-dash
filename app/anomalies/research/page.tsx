@@ -55,6 +55,14 @@ export default async function AnomalyResearchPage() {
         })}
       </div>
 
+      <p className="text-sm text-muted-foreground">
+        Other studies:{" "}
+        <Link href="/anomalies/research/event-drift" className="font-medium text-foreground underline underline-offset-2">
+          event and filing drift
+        </Link>{" "}
+        (dividends, price shocks, 8-K filings, analyst signals), mostly null results.
+      </p>
+
       <Calibration rows={calibration} />
     </div>
   )

@@ -300,6 +300,7 @@ export function EventDriftChart({
   xLabel,
   yLabel,
   eventLabel = "a stock that reported recently",
+  lastDay = 60,
 }: {
   paths: EventPath[]
   band?: [string, string]
@@ -307,6 +308,8 @@ export function EventDriftChart({
   xLabel: string
   yLabel: string
   eventLabel?: string
+  /** Right edge of the x axis; the studies on other events can run past day 60. */
+  lastDay?: number
 }) {
   const router = useRouter()
   const rows = new Map<number, Record<string, number | number[]>>()
@@ -349,18 +352,18 @@ export function EventDriftChart({
         config={config}
         className="aspect-auto h-72 w-full sm:h-80"
         role="img"
-        aria-label={`Chart of ${yLabel} against ${xLabel}, from the announcement to day 60, for ${paths.map((p) => p.label).join(" and ")}${events.length ? `, with ${events.length} dots, one per recent announcement` : ""}. The groups separate during the reaction, then drift slowly.`}
+        aria-label={`Chart of ${yLabel} against ${xLabel}, from the announcement to day ${lastDay}, for ${paths.map((p) => p.label).join(" and ")}${events.length ? `, with ${events.length} dots, one per recent announcement` : ""}. The groups separate during the reaction, then drift slowly.`}
       >
         <ComposedChart data={data} margin={{ left: 4, right: 12, top: 12, bottom: 12 }}>
           <CartesianGrid vertical={false} stroke="var(--color-grid)" />
           <ReferenceArea x1={-1} x2={1} fill="var(--color-muted-foreground)" fillOpacity={0.12} label={{ value: "Reaction", position: "insideBottomLeft", offset: -16, ...axisLabel }} />
-          <ReferenceArea x1={1} x2={60} fillOpacity={0} label={{ value: "Drift", position: "insideBottom", offset: -16, ...axisLabel }} />
+          <ReferenceArea x1={1} x2={lastDay} fillOpacity={0} label={{ value: "Drift", position: "insideBottom", offset: -16, ...axisLabel }} />
           <ReferenceLine y={0} stroke="var(--color-axis)" />
           <XAxis
             type="number"
             dataKey="day"
-            domain={[-1, 60]}
-            ticks={[-1, 1, 10, 20, 30, 40, 50, 60]}
+            domain={[-1, lastDay]}
+            ticks={[-1, 1, ...[10, 20, 30, 40, 50, 60, 70, 80, 90].filter((t) => t < lastDay), lastDay]}
             tickLine={false}
             axisLine={false}
             tickMargin={22}
