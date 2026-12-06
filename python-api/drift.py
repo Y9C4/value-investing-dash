@@ -74,11 +74,24 @@ def check(conn: psycopg.Connection) -> list[str]:
 
         cur.execute(
             "select count(*) from drift.events"
-            " where path is not null and array_length(path, 1) <> 62"
+            " where path is not null and (array_length(path, 1) <> window_days + 2 or window_days > 60)"
         )
         n = cur.fetchone()[0]
         if n:
-            failures.append(f"{n} events have a path that is not 62 days long")
+            failures.append(f"{n} events have a path that does not run from day -1 to their window's end (at most day 60)")
+
+        # The next report's day -1 return is its reaction, so a clean window needs window_days + 1 sessions before it.
+        cur.execute(
+            "select count(*) from drift.events e"
+            " cross join lateral (select min(r.report_date) as nxt from raw.earnings r"
+            "   where r.ticker = e.ticker and r.report_date > e.report_date) x"
+            " where e.path is not null and x.nxt is not null"
+            " and (select count(*) from raw.daily_prices p where p.ticker = e.ticker and p.adj_close > 0"
+            "      and p.date > e.day0 and p.date < x.nxt) < e.window_days + 1"
+        )
+        n = cur.fetchone()[0]
+        if n:
+            failures.append(f"look-ahead: {n} events have a path that runs into the next report's reaction")
     return failures
 
 
@@ -226,7 +239,7 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
          "drift_to_date": _num(dt)}
         for t, r, q, s, d, dt in dw.query(
             conn, "select ticker, report_date, decile, surprise, days_elapsed, drift_to_date"
-            " from public.drift_latest where decile in (1, 2, 9, 10) and days_elapsed < 60 order by ticker"
+            " from public.drift_latest where decile in (1, 2, 9, 10) and in_window order by ticker"
         )
     ]
     last_session = dw.query(conn, "select max(date) from raw.daily_prices where ticker = '^GSPC'")[0][0]
@@ -236,6 +249,10 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
         attempts = list(pool.map(lambda c: _try_build(c, last_session, rate, ticker_client), cands))
     built = [r for r in attempts if r is not None]
     failed = len(attempts) - len(built)
+    # Yahoo's next report is known today: no session left before it closes the window, as the journal exits then.
+    closed = {(r["ticker"], r["report_date"]) for r in built if add_sessions(r["next_report"], -1) <= r["entry_date"]}
+    kept = [c for c in cands if (c["ticker"], c["report_date"]) not in closed]
+    written = [r for r in built if (r["ticker"], r["report_date"]) not in closed]
 
     updates = ", ".join(f"{c} = excluded.{c}" for c in SETUP_COLUMNS if c not in ("ticker", "report_date"))
     try:
@@ -243,21 +260,21 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
             cur.execute(
                 "delete from drift.setups where (ticker, report_date) not in"
                 " (select t, r from unnest(%s::text[], %s::date[]) as c(t, r))",
-                ([c["ticker"] for c in cands], [c["report_date"] for c in cands]),
+                ([c["ticker"] for c in kept], [c["report_date"] for c in kept]),
             )
             cur.executemany(
                 f"insert into drift.setups ({', '.join(SETUP_COLUMNS)}) values"
                 f" ({', '.join('%s::jsonb' if c == 'chain' else '%s' for c in SETUP_COLUMNS)})"
                 f" on conflict (ticker, report_date) do update set {updates}, fetched_at = now()",
                 [tuple(json.dumps(r[c]) if c == "chain" and r[c] is not None else r[c] for c in SETUP_COLUMNS)
-                 for r in built],
+                 for r in written],
             )
             cur.executemany(
                 "insert into drift.iv_history (ticker, date, expiry, days_to_expiry, atm_iv, spot)"
                 " values (%s, %s, %s, %s, %s, %s)"
                 " on conflict (ticker, date, expiry) do update set"
                 " days_to_expiry = excluded.days_to_expiry, atm_iv = excluded.atm_iv, spot = excluded.spot",
-                [t for r in built for t in atm_iv_rows(r)],
+                [t for r in written for t in atm_iv_rows(r)],
             )
         conn.commit()
     except Exception:
@@ -267,9 +284,10 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
         raise RuntimeError(f"all {failed} setups failed to fetch")
     return {
         "candidates": len(cands),
-        "written": len(built),
-        "with_chain": sum(bool(r["chain"]) for r in built),
-        "quotes": sum(len(r["chain"] or []) for r in built),
+        "written": len(written),
+        "window_closed": len(closed),
+        "with_chain": sum(bool(r["chain"]) for r in written),
+        "quotes": sum(len(r["chain"] or []) for r in written),
         "errors": failed,
         "duration_seconds": round(time.monotonic() - started, 1),
     }

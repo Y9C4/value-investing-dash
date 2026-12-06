@@ -27,7 +27,7 @@ const HORIZONS = [
   { horizon: 1, label: "Reaction", span: "days −1 to +1" },
   { horizon: 5, label: "Drift to day 5", span: "from the close of day +1" },
   { horizon: 20, label: "Drift to day 20", span: "from the close of day +1" },
-  { horizon: 60, label: "Drift to day 60", span: "from the close of day +1" },
+  { horizon: 60, label: "Drift to day 60", span: "from the close of day +1, ending before the next report" },
 ] as const
 
 const SIDE_HORIZONS = [5, 20, 60] as const
@@ -61,7 +61,7 @@ export default async function EarningsDriftResearchPage() {
         ? "After the first reaction, the extra drift is too small to tell from luck."
         : "After the first reaction, the biggest earnings beats did not keep pulling ahead."
 
-  // Every ranked report with all 60 days observed; the spread rows count only deciles 1 and 10.
+  // Every ranked report with its whole window observed; the spread rows count only deciles 1 and 10.
   const reports = study.curve.filter((p) => p.day === 1).reduce((n, p) => n + p.events, 0)
 
   const stats = [
@@ -82,7 +82,7 @@ export default async function EarningsDriftResearchPage() {
             return against the index. Decile 10 is the biggest beats, decile 1 the biggest misses.
             The spread is decile 10 minus decile 1. The market reacts within three days
             ({formatSignedPct(reaction.spread, 2)}), then the gap {d60.spread > 0 ? "widened" : "moved"} by{" "}
-            {formatSignedPct(d60.spread, 2)} over the next 60 trading days.
+            {formatSignedPct(d60.spread, 2)} over the next 60 trading days, or until the next report if it came sooner.
           </p>
           <dl className="grid grid-cols-2 gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-3 [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5">
             {stats.map(({ label, hint, spread }) => (

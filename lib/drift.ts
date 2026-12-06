@@ -9,7 +9,7 @@ import { REVALIDATE_SECONDS, VALUATIONS_CACHE_TAG } from "@/lib/universe"
 /** Mean cumulative abnormal return (a fraction) of one surprise decile, `day` trading days from the report. */
 export type DriftCurvePoint = { decile: number; day: number; car: number; events: number }
 
-/** Top-minus-bottom decile spread; horizon 1 is the [−1,+1] reaction, 5/20/60 are drift from the close of day +1. */
+/** Top-minus-bottom decile spread; horizon 1 is the [−1,+1] reaction, 5/20/60 are drift from the close of day +1 to that day, or to the day before the next report's reaction if sooner. */
 export type DriftSpread = {
   horizon: 1 | 5 | 20 | 60
   spread: number
@@ -131,12 +131,12 @@ export async function loadLatestRun(): Promise<string | null> {
   return (await selectRows<{ fetched_at: string }>("drift_setups", "select=fetched_at&order=fetched_at.desc&limit=1", next))?.[0]?.fetched_at ?? null
 }
 
-/** Top- and bottom-fifth announcements still inside their 60-session window. */
+/** Top- and bottom-fifth announcements still inside their drift window (day 60, or before the next report). */
 export async function loadDriftRecent(): Promise<DriftRecent[]> {
   return (
     (await selectRows<DriftRecent>(
       "drift_latest",
-      "select=ticker,report_date,surprise,decile,reaction,drift_to_date,days_elapsed&decile=in.(1,2,9,10)&days_elapsed=lt.60&order=ticker",
+      "select=ticker,report_date,surprise,decile,reaction,drift_to_date,days_elapsed&decile=in.(1,2,9,10)&in_window=is.true&order=ticker",
       next
     )) ?? []
   )

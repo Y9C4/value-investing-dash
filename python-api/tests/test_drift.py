@@ -48,6 +48,7 @@ GOOD = {
     "from drift.curve": [(d, d / 100) for d in range(1, 11)],
     "day0 < report_date": [(0,)],
     "array_length": [(0,)],
+    "p.date < x.nxt": [(0,)],
 }
 
 
@@ -67,7 +68,8 @@ def test_check_passes_on_good_results():
         ("from drift.spread", [(-0.01,)], "spread"),
         ("from drift.curve", [(d, -d / 100) for d in range(1, 11)], "Spearman"),
         ("day0 < report_date", [(3,)], "look-ahead"),
-        ("array_length", [(2,)], "62 days"),
+        ("array_length", [(2,)], "window's end"),
+        ("p.date < x.nxt", [(4,)], "runs into the next report"),
     ],
 )
 def test_check_flags_each_failure(key, rows, expected):
@@ -228,7 +230,7 @@ def test_a_setup_keeps_calls_and_puts_near_the_money_with_a_bid_as_tuples():
     assert out["candidates"] == out["written"] == out["with_chain"] == 1
     assert (out["quotes"], out["errors"]) == (8, 0)
     assert conn.commits == 1 and any("delete from drift.setups" in q for q in conn.queries)
-    assert any("decile in (1, 2, 9, 10)" in q and "days_elapsed < 60" in q for q in conn.queries)
+    assert any("decile in (1, 2, 9, 10)" in q and "in_window" in q for q in conn.queries)
 
 
 def test_a_bear_setup_also_keeps_both_types_and_drops_strikes_outside_the_band():
@@ -306,3 +308,29 @@ def test_a_ticker_without_an_earnings_dates_method_is_unknown():
 
     _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Bare)
     assert rows["GOOD"]["timing"] == "unknown"
+
+
+def test_the_path_check_compares_each_path_with_its_own_window_not_a_fixed_62_days():
+    conn = FakeConn(GOOD)
+    drift.check(conn)
+    q = next(q for q in conn.queries if "array_length" in q)
+    assert "window_days + 2" in q and "<> 62" not in q
+
+
+def test_a_setup_whose_next_report_leaves_no_session_to_hold_is_dropped_and_its_old_row_deleted():
+    class Soon(FakeTicker):
+        # entry is Mon 2026-12-07; a report on Tue 12-08 means exiting on Mon 12-07, the entry day itself
+        calendar = {"Earnings Date": [date(2026, 12, 8)]}
+
+    cands = [("SOON", date(2026, 9, 20), 9, 0.02, 55, 0.04)]
+    out, conn, _, rows = _snapshot(cands, client=Soon, table={(c[0], c[1]): OLD for c in cands})
+    assert rows == {} and conn.table == {} and conn.iv_rows == []
+    assert (out["candidates"], out["written"], out["window_closed"], out["errors"]) == (1, 0, 1, 0)
+
+
+def test_a_setup_with_one_session_before_the_session_ahead_of_its_report_is_kept():
+    class Later(FakeTicker):
+        calendar = {"Earnings Date": [date(2026, 12, 9)]}
+
+    _, _, _, rows = _snapshot([("LATER", date(2026, 9, 20), 9, 0.02, 55, 0.04)], client=Later)
+    assert set(rows) == {"LATER"} and rows["LATER"]["next_report"] == date(2026, 12, 9)
