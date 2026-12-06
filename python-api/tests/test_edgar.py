@@ -308,9 +308,40 @@ def test_pick_exhibit_prefers_a_text_exhibit_and_pdf_ok_rows_are_refetched(tmp_p
     assert edgar.pick_exhibit(docs[:2], "p.htm") == ("EX-99.1", "slides.PDF")
     edgar.fetch(FakeClient(), ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
     rows = {r["accession"]: r for r in edgar.load_manifest(tmp_path).to_dict("records")}
-    rows["0000320193-24-000001"]["exhibit_file"] = "old.pdf"
+    rows["0000320193-24-000001"].update(exhibit_file="old.pdf", pick_version=None)
     edgar.save_manifest(tmp_path, rows)
     again = FakeClient()
     df = edgar.fetch(again, ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
     assert sum(u.endswith("-index.htm") for u in again.urls) == 1
     assert df.set_index("accession").loc["0000320193-24-000001", "exhibit_file"] == "a_ex99-1.htm"
+
+
+def test_cell_rule_drops_a_three_column_income_statement_but_keeps_prose_tables():
+    income = ("<table><tr><td></td><td>2026</td><td>2025</td></tr>"
+              "<tr><td>Net sales</td><td>$ 12,345</td><td>$ 11,234</td></tr>"
+              "<tr><td>Restructuring and impairment losses</td><td>412</td><td>388</td></tr>"
+              "<tr><td>Net loss</td><td>$(1,203)</td><td>$(998)</td></tr>"
+              "<tr><td>Growth</td><td>12.5%</td><td>&#8212;</td></tr></table>")
+    prose = ("<table><tr><td>Strategy</td><td>We plan to expand in 2027 across all regions.</td></tr>"
+             "<tr><td>Outlook</td><td>Management expects margins to improve through the year.</td></tr></table>")
+    text = edgar.doc_text(f"<p>Intro.</p>{income}{prose}".encode(), "a.htm")
+    assert "Net sales" not in text and "12.5" not in text
+    assert "expand in 2027" in text and "margins to improve" in text
+
+
+def test_pdf_rows_are_repicked_only_once(tmp_path):
+    edgar.fetch(FakeClient(), ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
+    rows = {r["accession"]: r for r in edgar.load_manifest(tmp_path).to_dict("records")}
+    assert {r["pick_version"] for r in rows.values()} == {edgar.PICK_VERSION}
+    acc = "0000320193-24-000001"
+    for v in (None, 1):  # a legacy row has no pick_version
+        rows[acc].update(exhibit_file="old.pdf", pick_version=v)
+        edgar.save_manifest(tmp_path, rows)
+        again = FakeClient()
+        edgar.fetch(again, ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
+        assert sum(u.endswith("-index.htm") for u in again.urls) == 1
+    rows[acc].update(exhibit_file="old.pdf", pick_version=edgar.PICK_VERSION)  # picked by the new code: pdf is final
+    edgar.save_manifest(tmp_path, rows)
+    final = FakeClient()
+    edgar.fetch(final, ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
+    assert not any(u.endswith("-index.htm") for u in final.urls)

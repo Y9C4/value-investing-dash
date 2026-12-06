@@ -32,7 +32,9 @@ SAVE_EVERY = 200
 BODY_WORDS = 20_000
 TEXT_CHUNK = 5000  # docs per manifest-style save of text.parquet
 NOT_TEXT = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff")
-EXTRACT_VERSION = 2  # bump when text extraction changes: build_text redoes rows of another version
+EXTRACT_VERSION = 3  # bump when text extraction changes: build_text redoes rows of another version
+PICK_VERSION = 2  # manifest rows picked by the PDF-avoiding pick_exhibit
+NUMBER = re.compile(r"\d+(\.\d+)?")
 SAFE_HARBOUR = re.compile(r"forward[-\u2010-\u2014\s]?looking\s+statements?|safe\s+harbou?r", re.I)
 CELLS = ("td", "th")
 BLOCKS = ("p", "div", "tr", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6")
@@ -41,7 +43,7 @@ ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
 # tickers whose filings sit partly under an earlier CIK (company_tickers.json only gives the current one)
 OLD_CIKS = {"XOM": [34088]}
 COLUMNS = ["ticker", "cik", "accession", "form", "filing_date", "acceptance_raw", "accepted_et",
-           "items", "exhibit_type", "exhibit_file", "fetched_at", "status"]
+           "items", "exhibit_type", "exhibit_file", "fetched_at", "status", "pick_version"]
 
 
 def cache_dir() -> Path:
@@ -196,6 +198,7 @@ def fetch_filing(client: Client, root: Path, f: dict) -> dict:
     except Exception as e:  # recorded, retried on the next run
         row["status"] = f"error: {type(e).__name__}: {e}"[:200]
     row["fetched_at"] = pd.Timestamp.now("UTC")
+    row["pick_version"] = PICK_VERSION
     return row
 
 
@@ -219,9 +222,11 @@ def fetch(client: Client, tickers: list[str], ciks: dict[str, int], since: str, 
         for fl in pool.map(listed, todo):
             for f in fl:
                 pending.setdefault(f["accession"], f)
-    # an ok row whose exhibit is a PDF/image is re-picked from the index page (pick_exhibit now prefers text)
-    pending = [f for a, f in pending.items() if rows.get(a, {}).get("status") != "ok"
-               or str(rows[a].get("exhibit_file")).lower().endswith(NOT_TEXT)]
+    def stale(r):  # ok rows with a PDF/image exhibit picked before pick_exhibit preferred text: re-pick once
+        v = r.get("pick_version")
+        return str(r.get("exhibit_file")).lower().endswith(NOT_TEXT) and (pd.isna(v) or v < PICK_VERSION)
+
+    pending = [f for a, f in pending.items() if rows.get(a, {}).get("status") != "ok" or stale(rows[a])]
     print(f"{len(pending)} filings to fetch", file=sys.stderr)
     done = 0
     pool = ThreadPoolExecutor(WORKERS)
@@ -277,7 +282,10 @@ def _drop_number_tables(doc):
         text = t.text_content()
         digits = sum(c.isdigit() for c in text)
         letters = sum(c.isalpha() for c in text)  # symbols and commas don't dilute the ratio
-        if digits and digits / (digits + letters) > 0.5:
+        cells = [re.sub(r"[\s$,()%\u2014\u2013-]", "", c.text_content()) for c in t.xpath(".//td|.//th")]
+        cells = [c for c in cells if c]  # a "$" or empty cell is layout, not a figure
+        numeric = sum(bool(NUMBER.fullmatch(c)) for c in cells)
+        if (digits and digits / (digits + letters) > 0.5) or (cells and numeric / len(cells) > 0.4):
             t.drop_tree()
 
 
