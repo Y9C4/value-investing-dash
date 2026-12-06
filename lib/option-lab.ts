@@ -149,6 +149,7 @@ function shiftSessions(day: number, n: number): number {
 export const addSessions = (iso: string, n: number) => isoOf(shiftSessions(dayOf(iso), n))
 
 // Normal-weighted trapezoid nodes on z in [-5, 5], weights normalised to sum 1.
+// shortcut: normal shape; bull verticals hit max gain ~3-5 pts less often than this (item 16).
 const N = 41
 const Z = Float64Array.from({ length: N }, (_, i) => -5 + 0.25 * i)
 const W = (() => {
