@@ -197,6 +197,7 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
 SETUP_COLUMNS = (
     "ticker", "report_date", "decile", "side", "surprise", "days_elapsed", "drift_to_date", "entry_date",
     "next_report", "next_report_estimated", "spot", "spot_at", "rate", "chain", "note", "announced_at", "timing",
+    "drift_se",
 )
 
 
@@ -220,6 +221,44 @@ def atm_iv_rows(row: dict) -> list[tuple]:
         ivs = [v for v in ivs if v is not None]
         if ivs:
             out.append((row["ticker"], day, date.fromisoformat(expiry), days, sum(ivs) / len(ivs), row["spot"]))
+    return out
+
+
+def clustered_se(x: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """Per column, the standard error of the mean of x (NaN is missing), clustered by group, with the G/(G-1) correction."""
+    valid = ~np.isnan(x)
+    n = valid.sum(0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        resid = np.where(valid, x - np.nansum(x, 0) / n, 0.0)
+        sums = np.zeros((groups.max() + 1, x.shape[1]))
+        np.add.at(sums, groups, resid)
+        hit = np.zeros_like(sums, dtype=bool)
+        np.logical_or.at(hit, groups, valid)
+        g = hit.sum(0)
+        return np.sqrt((sums**2).sum(0) * g / (g - 1)) / n
+
+
+def drift_se(conn: psycopg.Connection, pairs: set[tuple[str, int]]) -> dict[tuple[str, int], list[float | None]]:
+    """Per (side, days_elapsed): by day 0..60, the standard error of the side's mean drift from days_elapsed to that day.
+
+    Clustered by report week, since reports in the same week share market news; None up to days_elapsed.
+    """
+    if not pairs:
+        return {}
+    rows = dw.query(conn, "select decile >= 9, day0, path from drift.events"
+                          " where decile in (1, 2, 9, 10) and path is not null")
+    out = {}
+    for side in {s for s, _ in pairs}:
+        mine = [(day0, path) for bull, day0, path in rows if bull == (side == "bull")]
+        if not mine:
+            continue
+        weeks = pd.factorize(pd.DatetimeIndex([d for d, _ in mine]).to_period("W"))[0]
+        paths = np.full((len(mine), 62), np.nan)  # column d + 1 is day d
+        for i, (_, path) in enumerate(mine):
+            paths[i, :len(path)] = path
+        for _, da in (p for p in pairs if p[0] == side):
+            se = clustered_se(paths[:, 1:] - paths[:, [da + 1]], weeks)
+            out[(side, da)] = [None if d <= da or not np.isfinite(v) else float(v) for d, v in enumerate(se)]
     return out
 
 
@@ -253,6 +292,9 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
     closed = {(r["ticker"], r["report_date"]) for r in built if add_sessions(r["next_report"], -1) <= r["entry_date"]}
     kept = [c for c in cands if (c["ticker"], c["report_date"]) not in closed]
     written = [r for r in built if (r["ticker"], r["report_date"]) not in closed]
+    se = drift_se(conn, {(r["side"], r["days_elapsed"]) for r in written})
+    for r in written:
+        r["drift_se"] = se.get((r["side"], r["days_elapsed"]))
 
     updates = ", ".join(f"{c} = excluded.{c}" for c in SETUP_COLUMNS if c not in ("ticker", "report_date"))
     try:
@@ -264,7 +306,7 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
             )
             cur.executemany(
                 f"insert into drift.setups ({', '.join(SETUP_COLUMNS)}) values"
-                f" ({', '.join('%s::jsonb' if c == 'chain' else '%s' for c in SETUP_COLUMNS)})"
+                f" ({', '.join({'chain': '%s::jsonb', 'drift_se': '%s::float8[]'}.get(c, '%s') for c in SETUP_COLUMNS)})"
                 f" on conflict (ticker, report_date) do update set {updates}, fetched_at = now()",
                 [tuple(json.dumps(r[c]) if c == "chain" and r[c] is not None else r[c] for c in SETUP_COLUMNS)
                  for r in written],

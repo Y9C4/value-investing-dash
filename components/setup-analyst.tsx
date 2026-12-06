@@ -17,7 +17,7 @@ import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/componen
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { daysLabel, legsLabel } from "@/lib/drift-setups"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { DEFAULTS, kindOf, pickRecommended, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { cautiousReturn, DEFAULTS, hasEdge, kindOf, pickRecommended, search, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -187,7 +187,8 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
   const chosenResult = chosenCand?.curve.find((r) => r.h === picked?.h)
   // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
   const rec = useMemo(() => pickRecommended(list), [list])
-  const edge = rec !== null && rec.best.expectedReturn > 0
+  const cautious = useMemo(() => (rec ? cautiousReturn(setup, rec, { rvRatio, erp, hedgeMarket, ivShift }) : null), [rec, setup, rvRatio, erp, hedgeMarket, ivShift])
+  const edge = rec !== null && hasEdge(rec.best.expectedReturn, cautious)
   const recCell: Cell | null = rec ? { cand: rec, r: rec.best } : null
   const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : recCell
   const kindText = kind === "any" ? "" : `${KINDS.find((k) => k.key === kind)!.text.toLowerCase()} `
@@ -284,7 +285,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
               <PanelTitle>
                 Every strategy at its best hold
                 <Info title="Every strategy at its best hold" side="bottom">
-                  Each structure, expiry and strike choice at the holding period that maximises its expected return on capital at risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best expected return among liquid trades with no assignment risk and an expected return above zero.
+                  Each structure, expiry and strike choice at the holding period that maximises its expected return on capital at risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best expected return among liquid trades with no assignment risk, if it still earns above zero with the drift at the cautious end of its 90% interval.
                 </Info>
               </PanelTitle>
               <PanelMeta>{Math.min(rows.length, showAll ? rows.length : TOP)} of {rows.length} trades · per contract</PanelMeta>
@@ -555,7 +556,12 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
           </PanelHeader>
           <PanelBody className="flex flex-col gap-4">
             {!rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
-            {rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs. It is shown below so you can see why.</p>}
+            {rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), {rec.best.expectedReturn <= 0
+                ? <>is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs.</>
+                : cautious === null
+                  ? <>has no confidence interval on its drift yet.</>
+                  : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but {formatPct(cautious, 1)} with the drift at the cautious end of its 90% interval.</>}{" "}
+              It is shown below so you can see why.</p>}
             {rec && edge && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
                 <span className="font-medium">Recommended: {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}).</span>{" "}

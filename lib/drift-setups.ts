@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { pooledPath } from "./drift-paths.ts"
-import { bsPrice, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { bsPrice, cautiousReturn, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -52,6 +52,7 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
       daysElapsed: row.days_elapsed,
       side: row.side,
       curve,
+      driftSe: row.drift_se,
     },
     quotes,
   }
@@ -76,6 +77,8 @@ export type Choice = {
   expiry: string
   legs: Leg[]
   best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
+  /** Expected return with the drift at the cautious end of its 90% interval; null without a standard error. */
+  cautiousReturn: number | null
 }
 
 /** "untradable" when there are candidates but every one fails liquidity or carries assignment risk; null when there are none. */
@@ -85,14 +88,16 @@ export type Slot = Choice | "untradable" | null
 export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Slot> | null {
   const input = toEngine(row, curveRows)
   if (!input) return null
-  const { candidates } = search(input.setup, input.quotes, { hedgeMarket: row.side === "bear" })
+  const assumptions = { hedgeMarket: row.side === "bear" }
+  const { candidates } = search(input.setup, input.quotes, assumptions)
   return Object.fromEntries(
     TRADE_KINDS.map((kind) => {
       const ranked = candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind)
       const pick = pickRecommended(ranked)
       if (!pick) return [kind, ranked.length ? "untradable" : null]
       const { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity } = pick.best
-      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity } }]
+      const cautious = cautiousReturn(input.setup, pick, assumptions)
+      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, probProfit, p10, p90, flags, liquidity }, cautiousReturn: cautious }]
     }),
   ) as Record<TradeKind, Slot>
 }
