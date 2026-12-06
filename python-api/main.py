@@ -168,6 +168,12 @@ def post_backfill_fundamentals():
     return pipeline.fundamentals()
 
 
+@app.post("/backfill/iv-surface", dependencies=[Depends(require_backfill_token)])
+def post_backfill_iv_surface():
+    """Collect today's option-skew summary for the universe (research data; see iv_surface.py)."""
+    return pipeline.collect_iv_surface()
+
+
 @app.post("/backfill/refresh", dependencies=[Depends(require_backfill_token)])
 def post_backfill_refresh():
     """Rebuild the warehouse from what is loaded. Run after any stage above."""

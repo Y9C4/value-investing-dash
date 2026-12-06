@@ -23,6 +23,7 @@ import drift
 import dw
 import frontier
 import ingest
+import iv_surface
 import jobs
 import market
 
@@ -56,6 +57,14 @@ def _recorded(job: str, run: Callable[[], dict]) -> dict:
 
 def prices(full: bool = False) -> dict:
     return _recorded(jobs.PRICES, lambda: ingest.prices(full=full))
+
+
+def collect_iv_surface() -> dict:
+    """Daily option-skew rows for drift.iv_surface_daily. Not in everything(): Yahoo fetches take minutes
+    and a slow collector must not delay the margin job, so it has its own endpoint and scheduler job."""
+    started = time.monotonic()
+    code = iv_surface.main([])
+    return {"exit_code": code, "failed": code != 0, "duration_seconds": round(time.monotonic() - started, 1)}
 
 
 def factor_returns() -> dict:
