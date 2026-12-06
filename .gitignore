@@ -69,3 +69,6 @@ python-api/data/news/
 python-api/data/short_interest/
 python-api/data/lm/
 python-api/data/skew_dolt/
+
+# Free-history research caches (re-fetchable)
+python-api/data/history/
