@@ -47,18 +47,29 @@ def root() -> Path:
     return Path(os.environ.get("HISTORY_DIR") or Path(__file__).parent / "data" / "history")
 
 
-def atomic(df: pd.DataFrame, path: Path):
+def atomic(df: pd.DataFrame, path: Path, index: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    df.to_parquet(tmp, index=False)
+    df.to_parquet(tmp, index=index)
     os.replace(tmp, path)  # a kill mid-write leaves no half file for a resume to trust
 
 
-def manifest_update(r: Path, key: str, value: dict):
+def atomic_text(path: Path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def manifest_read(r: Path) -> dict:
     p = r / "manifest.json"
-    m = json.loads(p.read_text()) if p.exists() else {}
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def manifest_update(r: Path, key: str, value: dict):
+    m = manifest_read(r)
     m[key] = {**value, "built": pd.Timestamp.now("UTC").isoformat()}
-    p.write_text(json.dumps(m, indent=1, default=str))
+    atomic_text(r / "manifest.json", json.dumps(m, indent=1, default=str))
 
 
 def read_db(query: str, params: tuple | None = None) -> list[tuple]:
@@ -72,35 +83,34 @@ def read_db(query: str, params: tuple | None = None) -> list[tuple]:
 def tickers_of(r: Path) -> list[str]:
     p = r / "universe.json"
     if not p.exists():
-        r.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(edgar.universe()))
+        atomic_text(p, json.dumps(edgar.universe()))
     return json.loads(p.read_text())
 
 
 def ciks_of(r: Path, tickers: list[str]) -> dict[str, list[int]]:
-    """ticker -> [current CIK, *old CIKs] for the universe; the current CIKs are cached in ciks.json."""
+    """ticker -> [current CIK, *old CIKs] for `tickers`.
+
+    ciks.json caches the current CIK per ticker ([] when SEC has none); only tickers missing from it are looked up,
+    so a changed universe is picked up. Unmapped tickers are printed on every call."""
     p = r / "ciks.json"
-    if not p.exists():
+    cache = json.loads(p.read_text()) if p.exists() else {}
+    if missing := [t for t in tickers if t not in cache]:
         m = edgar.company_ciks(edgar.Client(limiter=edgar.Limiter(rate=RATE)))
-        out = {}
-        for t in tickers:
-            n = edgar.norm_ticker(t)
-            if n in m:
-                out[t] = [m[n]]
-            else:
-                print(f"unmapped ticker: {t}", file=sys.stderr)
-        p.write_text(json.dumps(out))
-    return {t: [c[0], *edgar.OLD_CIKS.get(edgar.norm_ticker(t), []), *EXTRA_OLD_CIKS.get(t, [])]
-            for t, c in json.loads(p.read_text()).items()}
+        cache |= {t: [m[edgar.norm_ticker(t)]] if edgar.norm_ticker(t) in m else [] for t in missing}
+        atomic_text(p, json.dumps(cache))
+    for t in tickers:
+        if not cache[t]:
+            print(f"unmapped ticker: {t}", file=sys.stderr)
+    return {t: [cache[t][0], *edgar.OLD_CIKS.get(edgar.norm_ticker(t), []), *EXTRA_OLD_CIKS.get(t, [])]
+            for t in tickers if cache[t]}
 
 
-
-def download(tickers: list[str]) -> pd.DataFrame:
+def download(tickers: list[str], start: str = START, end: str = END) -> pd.DataFrame:
     import yfinance as yf
 
     for a in range(RETRIES):
         try:
-            return yf.download(tickers, start=START, end=END, auto_adjust=False, actions=True, group_by="ticker",
+            return yf.download(tickers, start=start, end=end, auto_adjust=False, actions=True, group_by="ticker",
                                progress=False, threads=True)
         except Exception as e:
             print(f"yfinance retry {a + 1}: {e}", file=sys.stderr)
@@ -111,17 +121,37 @@ def download(tickers: list[str]) -> pd.DataFrame:
 def frames(df: pd.DataFrame, tickers: list[str]) -> dict[str, pd.DataFrame]:
     out = {}
     for t in tickers:
-        f = df[t] if t in df.columns.get_level_values(0) else pd.DataFrame(columns=["Close"])
-        f = f.dropna(subset=["Close"])
+        f = df[t] if t in df.columns.get_level_values(0) else pd.DataFrame()
+        f = f.dropna(subset=["Close"]) if "Close" in f else pd.DataFrame(columns=["Close"])
         f.index = pd.to_datetime(f.index).tz_localize(None)
         out[t] = f
     return out
 
 
-def fetch_prices(r: Path, tickers: list[str]):
+def history_one(t: str) -> pd.DataFrame:
+    """Single-ticker path for a ticker the batch call returned empty: Ticker.history takes another route on Yahoo."""
+    import yfinance as yf
+
+    for a in range(RETRIES):
+        try:
+            f = yf.Ticker(t).history(start=START, end=END, auto_adjust=False, actions=True)
+            return frames(pd.concat({t: f}, axis=1), [t])[t]
+        except Exception as e:
+            print(f"{t}: yfinance retry {a + 1}: {e}", file=sys.stderr)
+            time.sleep(5 * 2 ** a)
+    return pd.DataFrame(columns=["Close"])
+
+
+def has_rows(p: Path) -> bool:
+    import pyarrow.parquet as pq
+
+    return p.exists() and pq.ParquetFile(p).metadata.num_rows > 0
+
+
+def fetch_prices(r: Path, tickers: list[str]) -> list[str]:
+    """Download what has no non-empty file; returns the tickers Yahoo still has nothing for (never cached, so retried on resume)."""
     d = r / "yf"
-    d.mkdir(parents=True, exist_ok=True)
-    todo = [t for t in tickers if not (d / f"{t}.parquet").exists()]
+    todo = [t for t in tickers if not has_rows(d / f"{t}.parquet")]
     print(f"{len(todo)} tickers to download", file=sys.stderr)
     empty = []
     for i in range(0, len(todo), CHUNK):
@@ -130,13 +160,21 @@ def fetch_prices(r: Path, tickers: list[str]):
             if f.empty:
                 empty.append(t)
             else:
-                f.to_parquet(d / f"{t}.parquet")
+                atomic(f, d / f"{t}.parquet", index=True)
         print(f"{min(i + CHUNK, len(todo))}/{len(todo)}", file=sys.stderr)
         time.sleep(CHUNK_SLEEP)
-    for i in range(0, len(empty), CHUNK):  # retry: rate-limited looks like dead
+    still = []
+    for i in range(0, len(empty), CHUNK):  # rate-limited looks dead: batch again, then one by one
         chunk = empty[i:i + CHUNK]
         for t, f in frames(download(chunk), chunk).items():
-            f.to_parquet(d / f"{t}.parquet")  # cached empty so a resume skips it
+            f = f if not f.empty else history_one(t)
+            if f.empty:
+                still.append(t)
+                (d / f"{t}.parquet").unlink(missing_ok=True)  # a stale empty file from an older run
+            else:
+                atomic(f, d / f"{t}.parquet", index=True)
+    print(f"no data from yfinance after retries: {len(still)} {still}", file=sys.stderr)
+    return still
 
 
 def stitch(t: str, f: pd.DataFrame, db: pd.DataFrame, n_sessions: int) -> tuple[str, dict]:
@@ -168,6 +206,9 @@ def build_prices(r: Path, tickers: list[str]) -> dict:
     n_sessions = int((pd.read_parquet(r / "yf" / f"{BENCH}.parquet").index < DB_FIRST).sum())
     px, divs, cls, dropped, partial, fcs, fas = [], [], {"full": 0, "partial": 0}, {}, {}, [], []
     for t in [*tickers, BENCH]:
+        if not has_rows(r / "yf" / f"{t}.parquet"):
+            dropped[t] = "no_data"
+            continue
         f = pd.read_parquet(r / "yf" / f"{t}.parquet")
         c, info = stitch(t, f, db[db.ticker == t].set_index("date"), n_sessions)
         if c not in cls:
@@ -218,6 +259,14 @@ def dedupe_reports(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(["ticker", "filing_date", "acceptance_raw"]).drop_duplicates(["ticker", "filing_date"]).reset_index(drop=True)
 
 
+def thin_tickers(df: pd.DataFrame, tickers: list[str]) -> list[str]:
+    """Tickers with fewer than 3 releases in some year of 2007-2013, including those with none in the whole span."""
+    s = df[df.filing_date.between("2007-01-01", "2013-12-31")]
+    per = s.groupby(["ticker", s.filing_date.dt.year]).size().unstack(fill_value=0)
+    per = per.reindex(index=tickers, columns=range(2007, 2014), fill_value=0)
+    return sorted(per.index[(per < 3).any(axis=1)])
+
+
 def report_dates(r: Path, tickers: list[str]) -> pd.DataFrame:
     ciks = ciks_of(r, tickers)
     client = edgar.Client(limiter=edgar.Limiter(rate=RATE))
@@ -234,8 +283,7 @@ def report_dates(r: Path, tickers: list[str]) -> pd.DataFrame:
     parts = [got[c].assign(ticker=t) for t, cs in ciks.items() for c in cs if got[c] is not None]
     df = dedupe_reports(pd.concat(parts, ignore_index=True))[["ticker", "cik", "accession", "filing_date", "acceptance_raw", "items"]]
     atomic(df, r / "report_dates.parquet")
-    per = df[df.filing_date.between("2007-01-01", "2013-12-31")].groupby(["ticker", df.filing_date.dt.year]).size().unstack(fill_value=0)
-    thin = sorted(set(ciks) - set(df.ticker) | set(per.index[(per.reindex(columns=range(2007, 2014), fill_value=0) < 3).any(axis=1)]))
+    thin = thin_tickers(df, list(ciks))
     manifest_update(r, "report_dates", {"rows": len(df), "tickers": int(df.ticker.nunique()), "pre2015": int((df.filing_date < DB_FIRST).sum()),
                                          "failed_ciks": [c for c in todo if got[c] is None], "tickers_with_a_thin_2007_2013_year": thin})
     return df
@@ -300,7 +348,7 @@ def quarter_pairs(f: pd.DataFrame) -> pd.DataFrame:
     df = pd.DataFrame(out, columns=[*cols, "prio"])
     df = df.sort_values(["end", "prio", "filed"]).drop_duplicates("end").drop(columns="prio").reset_index(drop=True)
     for c in ("end", "filed", "basis_from"):
-        df[c] = pd.to_datetime(df[c]).astype("datetime64[us]")  # an empty or all-NaT frame is object dtype
+        df[c] = pd.to_datetime(df[c]).astype("datetime64[us]")  # empty frames are object dtype
     return df.astype({"eps": float, "eps_py": float, "derived": bool})
 
 
@@ -376,25 +424,42 @@ def build_events(rep: pd.DataFrame, pairs: pd.DataFrame, ciks: dict[str, list[in
 
 
 def round_ratio(r: float) -> bool:
-    """A real split is a simple fraction; yfinance also encodes spin-offs as odd ratios (ABT 2013: 2.0842), which change no share basis."""
+    """True for a real split: within 1% of an integer (or its inverse), so GOOG's 2.002, JCI's 2.0117, 1:30 and 200:1 count,
+    or a simple fraction (3:2, 21:20). yfinance also encodes spin-offs as fractional ratios (ABT 2013: 2.0842): no share basis changes."""
+    if not r > 0:
+        return False
+    for x in (r, 1 / r):
+        if round(x) >= 2 and abs(x / round(x) - 1) < 1e-2:
+            return True
     f = Fraction(r).limit_denominator(25)
     return f.numerator <= 100 and abs(r / f - 1) < 1e-4
 
 
-def load_splits(r: Path, kept: set) -> pd.DataFrame:
-    """yfinance splits before the DB's first price date (kept tickers) plus raw.splits from it on."""
+def load_splits(r: Path) -> pd.DataFrame:
+    """yfinance splits before the DB's first price date (every ticker with a cached file) plus raw.splits from it on."""
     out = []
-    for t in kept:
-        f = pd.read_parquet(r / "yf" / f"{t}.parquet", columns=["Stock Splits"])
+    for p in sorted((r / "yf").glob("*.parquet")):
+        f = pd.read_parquet(p)
+        if p.stem == BENCH or "Stock Splits" not in f:
+            continue
         f = f[(f["Stock Splits"] > 0) & (f.index < DB_FIRST)]
-        out.append(pd.DataFrame({"ticker": t, "date": f.index, "ratio": f["Stock Splits"]}))
+        out.append(pd.DataFrame({"ticker": p.stem, "date": f.index, "ratio": f["Stock Splits"]}))
     db = pd.DataFrame(read_db("select ticker, date, ratio from raw.splits where date >= %s", (DB_FIRST.date(),)),
                       columns=["ticker", "date", "ratio"])
     db["date"] = pd.to_datetime(db.date)
     return pd.concat([*out, db], ignore_index=True)
 
 
+def kept_tickers(r: Path, tickers: list[str]) -> set:
+    """Tickers that survived the price build; refuses to guess when `prices` has not run."""
+    prices = manifest_read(r).get("prices")
+    if prices is None:
+        raise RuntimeError("no prices entry in manifest.json: run `history.py prices` before `eps`")
+    return {t for t in tickers if t not in prices["dropped_tickers"]}
+
+
 def eps(r: Path, tickers: list[str]) -> pd.DataFrame:
+    kept = kept_tickers(r, tickers)
     ciks = ciks_of(r, tickers)
     client = edgar.Client(limiter=edgar.Limiter(rate=RATE))
 
@@ -412,10 +477,8 @@ def eps(r: Path, tickers: list[str]) -> pd.DataFrame:
     raw = pd.concat([pd.read_parquet(p) for c in allc if (p := r / "eps_raw" / f"{c}.parquet").exists()], ignore_index=True)
     pairs = pd.concat([quarter_pairs(g).assign(cik=c) for c, g in raw.groupby("cik")], ignore_index=True)
     atomic(pairs, r / "eps_q.parquet")
-    man = json.loads((r / "manifest.json").read_text()).get("prices", {}) if (r / "manifest.json").exists() else {}
-    kept = {t for t in tickers if t not in man.get("dropped_tickers", {tk: 1 for tk in tickers})}
     rep = pd.read_parquet(r / "report_dates.parquet")
-    sp = load_splits(r, kept)
+    sp = load_splits(r)
     odd = ~sp.ratio.map(round_ratio)
     ev = build_events(rep, pairs, ciks, sp[~odd], kept)
     atomic(ev, r / "events_srw.parquet")
@@ -433,6 +496,27 @@ def eps(r: Path, tickers: list[str]) -> pd.DataFrame:
 
 
 
+GAP_FROM, GAP_TO = "2015-01-06", "2015-03-31"
+
+
+def return_gap(db: pd.DataFrame, yf: pd.DataFrame) -> pd.Series:
+    """Per ticker, DB adj_close return from GAP_FROM to GAP_TO minus yfinance's (both frames: date index, ticker columns)."""
+    a, b = pd.Timestamp(GAP_FROM), pd.Timestamp(GAP_TO)
+    return (db.loc[b] / db.loc[a] - yf.loc[b] / yf.loc[a]).dropna()
+
+
+def adj_return_gap(tickers: list[str]) -> pd.Series:
+    """A dividend or a restated adjustment after the cached pull shows up as a gap here, which the same-date rescale hides."""
+    rows = read_db("select ticker, date, adj_close from raw.daily_prices where date in (%s, %s) and ticker = any(%s)",
+                   (GAP_FROM, GAP_TO, tickers))
+    db = pd.DataFrame(rows, columns=["ticker", "date", "adj_close"]).assign(date=lambda d: pd.to_datetime(d.date))
+    cols = {}
+    for i in range(0, len(tickers), CHUNK):
+        chunk = tickers[i:i + CHUNK]
+        cols |= {t: f["Adj Close"] for t, f in frames(download(chunk, "2015-01-05", "2015-04-01"), chunk).items() if not f.empty}
+    return return_gap(db.pivot(index="date", columns="ticker", values="adj_close"), pd.DataFrame(cols))
+
+
 def check(r: Path) -> list[str]:
     from scipy.stats import spearmanr
 
@@ -442,17 +526,15 @@ def check(r: Path) -> list[str]:
     db = pd.DataFrame(read_db("select ticker, adj_close from raw.daily_prices where date = %s", (DB_FIRST.date(),)),
                       columns=["ticker", "db_adj"]).set_index("ticker")
     j = last.join(db, how="inner")
-    j["ret"] = j.db_adj / j.adj_close - 1  # stitched: DB 01-02 over the rescaled last pre-2015 value
-    yfr = {}
-    for t, d in j.date.items():  # yfinance's own return over the same two dates
-        f = pd.read_parquet(r / "yf" / f"{t}.parquet", columns=["Adj Close"])["Adj Close"]
-        yfr[t] = f[DB_FIRST] / f[d] - 1
-    j["gap"] = j.ret - pd.Series(yfr)
-    big = j[(j.ret.abs() > 0.2) & (j.index != BENCH)]
-    lines.append(f"stitch: {len(j)} series joined at 2015-01-02; join-day return minus yfinance's own return over the same dates: "
-                 f"median |gap| {j.gap.abs().median():.2e}, max |gap| {j.gap.abs().max():.2e}, {int((j.gap.abs() > 0.01).sum())} over 1%; "
+    ret = (j.db_adj / j.adj_close - 1).drop(index=BENCH)  # DB 01-02 over the last stitched value
+    big = ret[ret.abs() > 0.2]
+    lines.append(f"stitch: {len(ret)} tickers joined at 2015-01-02, median |ret| {ret.abs().median():.2%}; "
                  f"tickers with a >20% jump: {len(big)} {sorted(big.index)}")
-    man = json.loads((r / "manifest.json").read_text())["prices"]
+    gap = adj_return_gap(sorted(last.index))
+    lines.append(f"adj_close drift, DB vs a fresh yfinance pull, return {GAP_FROM}..{GAP_TO}: {len(gap)} tickers, "
+                 f"median |gap| {gap.abs().median():.2e}, max |gap| {gap.abs().max():.2e} ({gap.abs().idxmax()}), "
+                 f"{int((gap.abs() > 0.01).sum())} over 1%")
+    man = manifest_read(r)["prices"]
     lines.append(f"stitch factors (min, p1, median, p99, max): {man['factor_min_p1_median_p99_max']}, off by >1%: {man['factor_off_1pct']}")
 
     rep = pd.read_parquet(r / "report_dates.parquet")
@@ -470,7 +552,7 @@ def check(r: Path) -> list[str]:
     de = pd.DataFrame(read_db("select ticker, report_date, surprise from drift.events where report_date between '2015-01-01' and '2016-12-31'"
                               " and surprise is not null"), columns=["ticker", "report_date", "surprise"])
     de["report_date"] = pd.to_datetime(de.report_date)
-    ns = lambda d: d.astype({"report_date": "datetime64[ns]"}).sort_values("report_date")  # merge_asof needs equal units
+    ns = lambda d: d.astype({"report_date": "datetime64[ns]"}).sort_values("report_date")  # merge_asof units
     m = pd.merge_asof(ns(ev[ev.sue.notna()]), ns(de), on="report_date", by="ticker",
                       tolerance=pd.Timedelta(days=3), direction="nearest").dropna(subset=["surprise"])
     m = m[m.report_date.between("2015-01-01", "2016-12-31")]
@@ -500,7 +582,7 @@ def main():
         print(f"{len(df)} releases, {df.ticker.nunique()} tickers")
     else:
         ev = eps(r, tickers)
-        print(json.loads((r / "manifest.json").read_text())["eps"])
+        print(manifest_read(r)["eps"])
     print(f"{time.time() - t0:.0f}s", file=sys.stderr)
 
 
