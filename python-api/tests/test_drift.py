@@ -412,6 +412,13 @@ def test_the_candidate_query_looks_up_the_third_earlier_report_in_raw_earnings()
     assert "from raw.earnings" in q and "offset 2 limit 1" in q and "between 250 and 300" in q
 
 
+def test_a_report_whose_reaction_is_not_in_the_prices_yet_is_not_a_candidate():
+    conn = WriteConn({"from public.drift_latest": [], "from raw.daily_prices": [(_LAST,)], "from warehouse.market": [(0.04,)]})
+    drift.snapshot_setups(conn, ticker_client=FakeTicker)
+    q = next(q for q in conn.queries if "from public.drift_latest" in q)
+    assert "in_window and reaction is not null" in q
+
+
 def test_a_candidates_year_earlier_report_sets_its_estimated_next_report():
     class NoCalendar(FakeTicker):
         calendar = None

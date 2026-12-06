@@ -296,7 +296,8 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
             "   where p.ticker = l.ticker and p.adj_close > 0 and g.close > 0"
             "   order by p.date desc limit 253) y window w as (order by y.date)) x"
             " where x.rn <= 252 and x.s is not null)"
-            " from public.drift_latest l where decile in (1, 2, 9, 10) and in_window order by ticker"
+            # no reaction yet means day +1 is not in raw.daily_prices: the setup would be priced before it
+            " from public.drift_latest l where decile in (1, 2, 9, 10) and in_window and reaction is not null order by ticker"
         )
     ]
     last_session = dw.query(conn, "select max(date) from raw.daily_prices where ticker = '^GSPC'")[0][0]
