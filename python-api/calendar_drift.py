@@ -35,7 +35,9 @@ def calendar(earnings: pd.DataFrame) -> pd.DataFrame:
     # window = quarters i-20..i-1, whose element 16 is i-4
     rank = g.reported_eps.transform(lambda s: s.shift(1).rolling(HISTORY).apply(
         lambda w: ((w < w[HISTORY - 4]).sum() + ((w == w[HISTORY - 4]).sum() - 1) / 2) / (HISTORY - 1), raw=True))
-    contiguous = (e.report_date - g.report_date.shift(HISTORY)).dt.days.between(1700, 1950)  # a missing report misaligns the window
+    gaps = e.groupby("ticker").report_date.diff().dt.days.groupby(e.ticker)  # the 19 gaps inside quarters i-20..i-1 must be quarterly
+    contiguous = (gaps.transform(lambda s: s.shift(1).rolling(HISTORY - 1).min()) >= 60) & (
+        gaps.transform(lambda s: s.shift(1).rolling(HISTORY - 1).max()) <= 120)
     e["rank"] = rank.where(e.expected.notna() & contiguous)
     e["quarter"] = e.report_date.dt.to_period("Q")
     return e
@@ -43,7 +45,7 @@ def calendar(earnings: pd.DataFrame) -> pd.DataFrame:
 
 def windows(px: pd.DataFrame, cal: pd.DataFrame) -> pd.DataFrame:
     """Per report with an expected date and prices: entry and report sessions, `ret_a1` (close of expected-6 sessions to
-    the report day +1; NaN when the report is on or before entry day +1) and `ret_a3` (close of expected+5 to the same, NaN unless
+    the report day +1; NaN when the report is on or before entry day +1 or comes after expected+5, which is H-A3's) and `ret_a3` (close of expected+5 to the same, NaN unless
     the report comes after that session)."""
     by = {t: (g.date.to_numpy(), g.car.to_numpy()) for t, g in px.groupby("ticker")}
     out = []
@@ -54,12 +56,15 @@ def windows(px: pd.DataFrame, cal: pd.DataFrame) -> pd.DataFrame:
         n0, ne = np.searchsorted(dates, g.report_date.to_numpy()), np.searchsorted(dates, g.expected.to_numpy())
         ok = (n0 + 1 < len(dates)) & (ne < len(dates)) & (ne - BEFORE >= 0)
         ok[ok] = (dates[n0[ok]] - g.report_date.to_numpy()[ok]) < np.timedelta64(7, "D")  # no session for the report
+        ok[ok] = (dates[ne[ok]] - g.expected.to_numpy()[ok]) < np.timedelta64(7, "D")  # nor for the expected date
         g, n0, ne = g[ok], n0[ok], ne[ok]
         end, entry, late = car[n0 + 1], ne - BEFORE, ne + LATE
-        kept = n0 > entry + 1
+        kept = (n0 > entry + 1) & (n0 <= late)  # H-A1 is a report on schedule; later ones are H-A3's
         out.append(g.assign(entry_date=dates[entry], day0=dates[n0], kept=kept, late=n0 > late,
                             ret_a1=np.where(kept, end - car[entry], np.nan),
                             ret_a3=np.where(n0 > late, end - car[np.minimum(late, len(dates) - 1)], np.nan)))
+    if not out:
+        return cal.iloc[:0].assign(entry_date=pd.NaT, day0=pd.NaT, kept=False, late=False, ret_a1=np.nan, ret_a3=np.nan)
     return pd.concat(out, ignore_index=True)
 
 
@@ -88,21 +93,22 @@ def spread(ev: pd.DataFrame, col: str) -> tuple:
     ev = ev[ev[col].notna() & ev.quint.isin([1, 5])]
     p = ev.groupby(["quarter", "quint"])[col].mean().unstack()
     s = (p[5] - p[1]).dropna() if {1, 5} <= set(p) else pd.Series(dtype=float)
-    return (s.mean(), s.mean() / (s.std() / np.sqrt(len(s))) if len(s) > 1 else np.nan, len(ev), len(s))
+    return (s.mean(), s.mean() / (s.std() / np.sqrt(len(s))) if len(s) > 1 else np.nan, int(ev.quarter.isin(s.index).sum()), len(s))
 
 
 def verdict(s: tuple, sign: int, calendar_time: bool = False) -> str:
     m, t, n, q = s
-    enough = q >= MIN_QUARTERS if calendar_time else n >= MIN_N
-    if not enough and not calendar_time:
-        return f"descriptive only (n < {MIN_N})"
-    return "PASS" if enough and sign * m > 0 and abs(t) >= T_BAR else "FAIL"
+    if q < MIN_QUARTERS or (not calendar_time and n < MIN_N):
+        return f"descriptive only (needs {'' if calendar_time else f'n >= {MIN_N} and '}{MIN_QUARTERS} quarters)"
+    return "PASS" if sign * m > 0 and abs(t) >= T_BAR else "FAIL"
 
 
 def check(cal: pd.DataFrame, w: pd.DataFrame, cuts: dict) -> list[str]:
     f: list[str] = []
     if n := int((w[w.kept].entry_date >= w[w.kept].day0).sum()):
         f.append(f"look-ahead: {n} H-A1 entries are not before the report day")
+    if n := int((w.kept & w.late).sum()):
+        f.append(f"{n} reports are in both H-A1 and H-A3")
     if n := int((w[w.late].entry_date >= w[w.late].day0).sum()):
         f.append(f"look-ahead: {n} H-A3 entries are not before the report day")
     if n := int((cal.groupby("ticker").cumcount() < HISTORY)[cal["rank"].notna()].sum()):
@@ -141,11 +147,12 @@ def main() -> int:
     w, cuts = quintiles(windows(px, cal))
     early, late = w.report_date < SPLIT, w.report_date >= SPLIT
     print("# Study A, earnings-calendar signals (abnormal vs the equal-weighted universe mean; sums of daily ARs)\n")
+    print("Survivorship caveat: the universe is today's S&P 500, so long-only levels are biased upward.\n")
     print(f"- reports with EPS: {len(cal)}; with an expected date (a report 300-430 days back): {int(cal.expected.notna().sum())}")
     print(f"- of those with prices for the whole window (2015 on): {len(w)}")
-    print(f"- dropped by the entry rule (report on or before entry day +1): {int((~w.kept).sum())}; kept for H-A1: {int(w.kept.sum())}")
+    print(f"- dropped by the entry rule (report on or before entry day +1): {int((~w.kept & ~w.late).sum())}")
+    print(f"- excluded from H-A1/H-A2 as late reporters (H-A3's): {int(w.late.sum())}; kept for H-A1: {int(w.kept.sum())}")
     print(f"- with a {HISTORY}-quarter EPS history (rank) among the kept: {int(w[w.kept]['rank'].notna().sum())}")
-    print(f"- reports later than expected+{LATE} sessions (H-A3 events): {int(w.late.sum())}")
     print("\n## Primary metrics (mean AR %, quarter-clustered t)\n")
     print("| hypothesis | mean % | t | n | quarters | verdict |\n|---|---|---|---|---|---|")
     a1, a3, a2 = stat(w, "ret_a1"), stat(w, "ret_a3"), spread(w, "ret_a1")

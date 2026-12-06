@@ -62,6 +62,27 @@ def test_late_reporter_needs_the_report_after_expected_plus_five_sessions():
     assert list(w.late) == [False, True, False] and list(w.ret_a3.isna()) == [True, False, True]
 
 
+def test_a_missing_report_in_the_20_quarter_window_blocks_the_rank():
+    assert cd.calendar(quarterly(np.arange(31.0)))["rank"].iloc[20:].notna().all()
+    gapped = cd.calendar(quarterly(np.arange(31.0)).drop(index=10))  # one 182-day gap inside every later window
+    assert gapped["rank"].isna().all()
+
+
+def test_windows_is_empty_with_its_columns_when_nothing_joins_and_late_is_not_in_h_a1():
+    p = px({"A": np.zeros(59), "B": np.zeros(59)})
+    none = cd.windows(p, cal(58, 57))  # no session after the report: no day +1
+    assert none.empty and {"kept", "late", "ret_a1", "ret_a3", "entry_date", "day0"} <= set(none.columns)
+    w = cd.windows(p, pd.concat([cal(35, 30), cal(36, 30)], ignore_index=True))
+    assert list(w.kept) == [True, False] and not (w.kept & w.late).any()
+
+
+def test_verdict_is_descriptive_when_the_sample_rule_fails():
+    assert cd.verdict((1.0, 9.0, 299, 40), 1).startswith("descriptive")
+    assert cd.verdict((1.0, 9.0, 5000, 29), 1).startswith("descriptive")
+    assert cd.verdict((1.0, 9.0, 5000, 29), 1, True).startswith("descriptive")
+    assert cd.verdict((1.0, 3.0, 300, 30), 1) == "PASS" and cd.verdict((-1.0, 9.0, 300, 30), 1) == "FAIL"
+
+
 def test_hand_computed_returns():
     # A gains 2%, 4% and 6% on sessions 26, 32 and 38; B is flat, so A's AR is half of each.
     a = np.zeros(59)
@@ -69,6 +90,6 @@ def test_hand_computed_returns():
     p = px({"A": a, "B": np.zeros(59)})
     w = cd.windows(p, pd.concat([cal(33, 30), cal(40, 30)], ignore_index=True))
     # report 33: entry session 24, ends at 34, so it holds sessions 26 and 32; it is not late (33 < 35)
-    # report 40: ends at 41; H-A1 holds 26, 32, 38; H-A3 enters at session 35 and holds 38 only
-    assert np.allclose(w.ret_a1, [0.01 + 0.02, 0.01 + 0.02 + 0.03])
+    # report 40: ends at 41; it is late, so H-A3 only: it enters at session 35 and holds 38 only
+    assert np.isclose(w.ret_a1[0], 0.01 + 0.02) and np.isnan(w.ret_a1[1])  # a late report is H-A3's, not H-A1's
     assert np.isnan(w.ret_a3[0]) and np.isclose(w.ret_a3[1], 0.03)
