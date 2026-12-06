@@ -1,6 +1,12 @@
 -- The drift window ends at the next report's day -2 close, capped at day +60.
 -- drift.events is rebuilt, so every view on it is recreated as it was, except where noted.
 
+-- The CLI runs no transaction of its own: this one makes the drop and rebuild atomic and lets set local apply.
+begin;
+
+-- The cascade takes AccessExclusive locks on 14 relations: fail fast instead of queueing every reader.
+set local lock_timeout = '5s';
+
 drop materialized view drift.events cascade;
 
 create materialized view drift.events as
@@ -350,3 +356,5 @@ select metric, bucket, n, median, mean from drift.calibration;
 grant select on public.drift_curve, public.drift_spread, public.drift_latest, public.drift_sides,
   public.drift_double, public.drift_latest_double, public.drift_calibration
   to anon, authenticated, service_role;
+
+commit;
