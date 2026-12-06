@@ -1,6 +1,7 @@
 """XBRL extraction and quarterly revenue on hand-made facts: tag priority, 3-month rows, Q4 = FY - Q1..Q3, first-filed. No network."""
 
 import pandas as pd
+import pytest
 
 import xbrl
 
@@ -87,3 +88,32 @@ def test_non_10_forms_and_instants_are_dropped():
     q = xbrl.quarterly_revenue(long(row("Revenues", "2020-01-01", "2020-03-31", 10, "2020-05-01", "8-K"),
                                     row("Assets", None, "2020-03-31", 5, "2020-05-01")))
     assert q.empty
+
+
+def test_q4_is_not_derived_when_the_year_and_the_quarters_use_different_tags():
+    q = xbrl.quarterly_revenue(long(
+        row("Revenues", "2020-01-01", "2020-03-31", 100, "2020-05-01"), row("Revenues", "2020-04-01", "2020-06-30", 200, "2020-08-01"),
+        row("Revenues", "2020-07-01", "2020-09-30", 300, "2020-11-01"), year(tag=REV[0], fy=1000)))
+    assert not q.derived.any() and len(q) == 3
+
+
+def test_quarter_ends_a_few_days_apart_are_one_period_and_the_first_filed_wins():
+    q = xbrl.quarterly_revenue(long(row("Revenues", "2020-01-01", "2020-03-31", 10, "2020-05-01"),
+                                    row("Revenues", "2020-01-03", "2020-03-29", 99, "2020-04-20"),  # filed first, ends 2 days earlier
+                                    row("Revenues", "2020-04-01", "2020-06-30", 12, "2020-08-01")))
+    assert list(q.rev) == [99, 12]
+
+
+def test_empty_inputs_give_empty_frames_with_columns(tmp_path):
+    (tmp_path / "ciks.json").write_text("{}")
+    df = xbrl.combine(tmp_path)
+    assert df.empty and list(df.columns) == ["ticker", *xbrl.COLUMNS]
+    q = xbrl.quarterly_revenue(df)
+    assert q.empty and list(q.columns) == ["ticker", "start", "end", "rev", "filed", "tag", "derived"]
+
+
+def test_show_without_tickers_is_a_usage_error(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["xbrl.py", "show"])
+    with pytest.raises(SystemExit) as e:
+        xbrl.main()
+    assert e.value.code == 2

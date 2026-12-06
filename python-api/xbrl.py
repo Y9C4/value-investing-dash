@@ -69,7 +69,7 @@ def combine(root: Path) -> pd.DataFrame:
     m = json.loads((root / "ciks.json").read_text())
     parts = [pd.read_parquet(p).assign(ticker=t) for t, ciks in m.items() for c in ciks
              if (p := root / "cik" / f"{c}.parquet").exists()]
-    df = pd.concat(parts, ignore_index=True)[["ticker", *COLUMNS]]
+    df = pd.concat(parts, ignore_index=True)[["ticker", *COLUMNS]] if parts else pd.DataFrame(columns=["ticker", *COLUMNS])
     df.to_parquet(root / "xbrl.parquet", index=False)
     return df
 
@@ -101,30 +101,40 @@ def fetch(client: edgar.Client, tickers: list[str], ciks: dict[str, int], root: 
     return combine(root)
 
 
+def first_filed(r: pd.DataFrame) -> pd.DataFrame:
+    """One row per ticker and period end (ends within 5 days are one period): the earliest `filed`, ties to the higher-priority tag."""
+    r = r.sort_values(["ticker", "end"])
+    period = ((r.end.diff() > pd.Timedelta(days=5)) | (r.ticker != r.ticker.shift())).cumsum()
+    return r.assign(period=period).sort_values(["filed", "prio"]).drop_duplicates("period").drop(columns="period")
+
+
 def quarterly_revenue(long: pd.DataFrame) -> pd.DataFrame:
     """ticker, start, end, rev, filed, tag, derived per fiscal quarter, as first reported.
 
     3-month rows of 10-Q/10-K filings; per period the earliest `filed` wins, ties go to the higher-priority tag, so a
-    restatement or a later re-tagging never replaces what was known at the time. Q4 = FY - (Q1+Q2+Q3) when no 3-month row exists."""
+    restatement or a later re-tagging never replaces what was known at the time. Q4 = FY - (Q1+Q2+Q3) when no 3-month row
+    exists and the year and the three quarters share a tag."""
+    cols = ["ticker", "start", "end", "rev", "filed", "tag", "derived"]
+    if long.empty:
+        return pd.DataFrame(columns=cols)
     r = long[long.tag.isin(REVENUE) & long.form.str.startswith("10-") & long.start.notna()].copy()
     r["prio"] = r.tag.map(REVENUE.index)
     r["days"] = (r.end - r.start).dt.days
-    r = r.sort_values(["filed", "prio"]).drop_duplicates(["ticker", "start", "end"])
-    q = r[r.days.between(*QUARTER_DAYS)].assign(derived=False)
+    q = first_filed(r[r.days.between(*QUARTER_DAYS)]).assign(derived=False)
     out = [q]
-    for t, years in r[r.days.between(*YEAR_DAYS)].groupby("ticker"):
+    for t, years in first_filed(r[r.days.between(*YEAR_DAYS)]).groupby("ticker"):
         tq = q[q.ticker == t]
         for y in years.itertuples():
             if (tq.end - y.end).abs().le(pd.Timedelta(days=3)).any():
                 continue
             inside = tq[(tq.start >= y.start) & (tq.end < y.end)]
-            if len(inside) != 3 or not 80 <= (y.end - inside.end.max()).days <= 105:
-                continue
+            if len(inside) != 3 or not 80 <= (y.end - inside.end.max()).days <= 105 or (inside.tag != y.tag).any():
+                continue  # a re-tagged year would subtract unlike figures
             out.append(pd.DataFrame([{"ticker": t, "start": inside.end.max() + pd.Timedelta(days=1), "end": y.end,
                                       "val": y.val - inside.val.sum(), "filed": max(y.filed, inside.filed.max()),
                                       "tag": y.tag, "derived": True}]))
     df = pd.concat(out, ignore_index=True).rename(columns={"val": "rev"})
-    return df[["ticker", "start", "end", "rev", "filed", "tag", "derived"]].sort_values(["ticker", "end"]).reset_index(drop=True)
+    return df[cols].sort_values(["ticker", "end"]).reset_index(drop=True)
 
 
 def main():
@@ -133,6 +143,8 @@ def main():
     for name in ("fetch", "show"):
         sub.add_parser(name).add_argument("--tickers")
     a = ap.parse_args()
+    if a.cmd == "show" and not a.tickers:
+        ap.error("show needs --tickers")
     root = cache_dir()
     tickers = a.tickers.split(",") if a.tickers else None
     if a.cmd == "show":
