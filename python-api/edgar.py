@@ -1,6 +1,7 @@
 """EDGAR 8-K fetcher and cache: filing list per ticker, then the EX-99 exhibit (or the primary document) of each.
 
     python edgar.py fetch [--tickers A,B] [--since 2015-01-01]
+    python edgar.py text    # text.parquet: cleaned lead/body of each cached exhibit with LM tone
 
 Cache under EDGAR_CACHE_DIR (default data/edgar): `filings.parquet` manifest and `raw/{cik}/{accession}.html.gz`.
 """
@@ -11,20 +12,28 @@ import argparse
 import gzip
 import json
 import os
+import re
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pandas as pd
 import requests
 from lxml import html as lxml_html
 
+import tone
+
 RATE = 8  # SEC allows 10/s; leave headroom
 PAUSE = 600  # seconds to back off after a 403/429
 WORKERS = 10  # enough in-flight requests for the limiter, not latency, to set the pace
 SAVE_EVERY = 200
+BODY_WORDS = 20_000
+TEXT_CHUNK = 5000  # docs per manifest-style save of text.parquet
+NOT_TEXT = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff")
+SAFE_HARBOUR = re.compile(r"forward[- ]looking statements|safe harbor", re.I)
+BLOCKS = ("p", "div", "tr", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6")
 SUBMISSIONS = "https://data.sec.gov/submissions/"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
 # tickers whose filings sit partly under an earlier CIK (company_tickers.json only gives the current one)
@@ -259,6 +268,112 @@ def gaps(root: Path, tickers: list[str]) -> list[str]:
     return [t for t in tickers if min((first.get(c, "9999") for c in ciks_of(t)), default="9999") > cutoff]
 
 
+def _drop_number_tables(doc):
+    for t in doc.xpath("//table"):
+        chars = "".join(t.text_content().split())
+        if chars and sum(c.isdigit() for c in chars) / len(chars) > 0.5:
+            t.drop_tree()
+
+
+def doc_text(raw: bytes, exhibit_file: str) -> str | None:
+    """Narrative text with paragraphs separated by blank lines, or None for a non-text exhibit.
+
+    Number tables are dropped, and so is everything from the first safe-harbour paragraph in the last 40%."""
+    name = exhibit_file.lower()
+    if name.endswith(NOT_TEXT):
+        return None
+    raw = re.sub(rb"(?is)\A\s*<DOCUMENT>.*?<TEXT>|</TEXT>\s*(</DOCUMENT>)?\s*\Z", b"", raw)  # SGML wrapper
+    if name.endswith(".txt"):
+        text = raw.decode("utf-8", "replace")
+    else:
+        try:
+            doc = lxml_html.fromstring(raw)
+        except Exception:  # empty or unparseable document
+            return ""
+        # head/title and hidden iXBRL headers are metadata, not narrative
+        for el in doc.xpath("//head|//script|//style|//title|//*[name()='ix:header']"
+                            "|//*[contains(translate(@style,' ',''),'display:none')]"):
+            el.drop_tree()
+        _drop_number_tables(doc)
+        for el in doc.iter(*BLOCKS, "br"):
+            sep = "\n" if el.tag == "br" else "\n\n"
+            el.text = (sep if el.tag != "br" else "") + (el.text or "")
+            el.tail = sep + (el.tail or "")
+        text = doc.text_content()
+    text = re.sub(r"[^\S\n]+", " ", text)  # spaces, tabs, nbsp
+    paras = [" ".join(p.split()) for p in re.split(r"\n\s*\n", text)]
+    paras = [p for p in paras if p]
+    total, seen = sum(map(len, paras)), 0
+    for i, p in enumerate(paras):
+        if seen >= 0.6 * total and SAFE_HARBOUR.search(p):
+            paras = paras[:i]
+            break
+        seen += len(p)
+    return "\n\n".join(paras)
+
+
+def lead(text: str, n: int = 400) -> str:
+    return " ".join(text.split()[:n])
+
+
+def norm_exhibit(t: str) -> str:
+    m = re.match(r"EX-99(?:\.+0*(\d+))?", t or "")
+    return t if not m else "EX-99" + (f".{m[1]}" if m[1] else "")
+
+
+LM = None
+
+
+def _init():
+    global LM
+    LM = LM or tone.load_lm()
+
+
+def _text_row(args):
+    path, row = args
+    try:
+        raw = gzip.decompress(Path(path).read_bytes())
+        text = doc_text(raw, row["exhibit_file"]) or ""
+        words = text.split()
+        head, body = " ".join(words[:400]), " ".join(words[:BODY_WORDS])
+        a, b = tone.score(head, LM), tone.score(body, LM)
+        return {**row, "n_words": len(words), "lead": head, "body": body,
+                **{k: a[k] for k in ("tone", "pos", "neg", "unc", "neg_share")},
+                "tone_body": b["tone"], "neg_share_body": b["neg_share"]}
+    except Exception as e:  # not recorded, so the next run retries it
+        print(f"text failed: {row['accession']}: {e}", file=sys.stderr)
+
+
+def build_text(root: Path, workers: int | None = None) -> pd.DataFrame:
+    """Add rows to `text.parquet` for manifest rows with status ok that it lacks (atomic write per chunk)."""
+    out = root / "text.parquet"
+    done = pd.read_parquet(out) if out.exists() else pd.DataFrame()
+    m = load_manifest(root)
+    m = m[(m.status == "ok") & ~m.accession.isin(done.get("accession", []))]
+    jobs = [(root / "raw" / str(r.cik) / f"{r.accession}.html.gz",
+             {"accession": r.accession, "cik": r.cik, "ticker": r.ticker, "exhibit_file": r.exhibit_file,
+              "exhibit_type": norm_exhibit(r.exhibit_type),
+              "day0": tone.day0_date(r.accepted_et) if pd.notna(r.accepted_et) else pd.NaT})
+            for r in m.itertuples()]
+    workers = workers or os.cpu_count() or 1
+    pool = ProcessPoolExecutor(workers, initializer=_init) if workers > 1 else None
+    if pool is None:
+        _init()
+    try:
+        for i in range(0, len(jobs), TEXT_CHUNK):
+            chunk = jobs[i:i + TEXT_CHUNK]
+            rows = pool.map(_text_row, chunk, chunksize=50) if pool else map(_text_row, chunk)
+            new = pd.DataFrame([r for r in rows if r]).drop(columns="exhibit_file", errors="ignore")
+            done = pd.concat([done, new], ignore_index=True)
+            done.to_parquet(root / "text.parquet.tmp", index=False)
+            os.replace(root / "text.parquet.tmp", out)  # atomic
+            print(f"{min(i + TEXT_CHUNK, len(jobs))}/{len(jobs)}", file=sys.stderr)
+    finally:
+        if pool:
+            pool.shutdown(cancel_futures=True)
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -266,7 +381,13 @@ def main():
     p.add_argument("--tickers")
     p.add_argument("--since", default="2015-01-01")
     sub.add_parser("gaps")
+    sub.add_parser("text")
     a = ap.parse_args()
+    if a.cmd == "text":
+        t0 = time.time()
+        df = build_text(cache_dir())
+        print(f"{len(df)} rows, {time.time() - t0:.0f}s", file=sys.stderr)
+        return
     if a.cmd == "gaps":
         print("\n".join(gaps(cache_dir(), universe())))
         return

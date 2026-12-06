@@ -183,3 +183,59 @@ def test_gaps_covers_old_ciks_and_tickers_sharing_a_cik(tmp_path):
         assert edgar.gaps(tmp_path, ["AAA", "AAA2", "XOM", "LATE", "NONE"]) == ["LATE", "NONE"]
     finally:
         del edgar.OLD_CIKS["XOM"]
+
+
+def test_doc_text_drops_number_tables_and_cuts_only_the_trailing_safe_harbour():
+    text = edgar.doc_text(fixture("release.htm").encode(), "ex99-1.htm")
+    assert "1,234" not in text and "Layout cell with real narrative" in text
+    assert "briefly" in text  # an early mention is not cut
+    assert "safe harbor" not in text and "Contact" not in text
+    assert text.startswith("Acme announces record results.\n\n")
+
+
+def test_head_title_and_hidden_ixbrl_header_are_dropped():
+    page = ("<html><head><title>EX-99.1 2 file.htm</title></head><body><div style='display: none'>"
+            "<ix:header>cik 0000034088 false</ix:header></div><p>Real headline text.</p></body></html>")
+    assert edgar.doc_text(page.encode(), "a.htm") == "Real headline text."
+
+
+def test_sgml_wrapper_is_stripped():
+    page = b"<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>a.htm\n<TEXT>\n<html><body><p>Headline.</p></body></html>\n</TEXT>\n</DOCUMENT>\n"
+    assert edgar.doc_text(page, "a.htm") == "Headline."
+
+
+def test_safe_harbour_in_the_first_60_percent_is_kept():
+    page = "<p>Forward-looking statements apply.</p><p>" + "word " * 200 + "</p>"
+    assert "Forward-looking" in edgar.doc_text(page.encode(), "a.htm")
+
+
+def test_non_text_exhibits_are_none_and_txt_is_plain_text():
+    assert edgar.doc_text(b"%PDF-1.4", "x.PDF") is None and edgar.doc_text(b"\x89PNG", "x.jpg") is None
+    txt = b"HEADLINE\nwrapped line\n\n<b>not markup</b> 5 < 6\n\nSecond"
+    assert edgar.doc_text(txt, "x.txt") == "HEADLINE wrapped line\n\n<b>not markup</b> 5 < 6\n\nSecond"
+
+
+def test_lead_and_exhibit_type_normalisation():
+    assert edgar.lead("a b c d", 2) == "a b"
+    assert [edgar.norm_exhibit(t) for t in ["EX-99..1", "EX-99.01", "EX-99.1 PRESS RELEAS", "EX-99", "8-K", "EX-99.2"]] == [
+        "EX-99.1", "EX-99.1", "EX-99.1", "EX-99", "8-K", "EX-99.2"]
+
+
+def test_build_text_is_incremental_and_scores_lead_and_body(tmp_path, monkeypatch):
+    monkeypatch.setattr(edgar, "LM", (frozenset({"strongly", "pleased"}), frozenset({"risks"}), frozenset()))
+    rows = {}
+    for acc, f in [("0000000001-24-000001", "a.htm"), ("0000000001-24-000002", "b.pdf")]:
+        rows[acc] = {"ticker": "T", "cik": 1, "accession": acc, "accepted_et": pd.Timestamp("2024-05-02 16:30"),
+                     "exhibit_type": "EX-99..1", "exhibit_file": f, "status": "ok"}
+        (tmp_path / "raw/1").mkdir(parents=True, exist_ok=True)
+        (tmp_path / f"raw/1/{acc}.html.gz").write_bytes(gzip.compress(fixture("release.htm").encode()))
+    rows["0000000001-24-000003"] = {**rows["0000000001-24-000001"], "accession": "0000000001-24-000003", "status": "error: x"}
+    edgar.save_manifest(tmp_path, rows)
+    df = edgar.build_text(tmp_path, workers=1)
+    assert len(df) == 2 and set(df.exhibit_type) == {"EX-99.1"} and set(df.day0) == {pd.Timestamp("2024-05-03")}
+    by = df.set_index("accession")
+    assert by.loc["0000000001-24-000002", "n_words"] == 0 and by.loc["0000000001-24-000002", "lead"] == ""
+    a = by.loc["0000000001-24-000001"]
+    assert len(a.lead.split()) == a.n_words < 400 and a.pos > 0 and "tone_body" in df.columns
+    monkeypatch.setattr(edgar, "_text_row", lambda a: pytest.fail("re-processed a finished accession"))
+    assert len(edgar.build_text(tmp_path, workers=1)) == 2
