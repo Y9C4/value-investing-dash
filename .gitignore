@@ -63,5 +63,6 @@ python-api/backtest/output/
 
 # EDGAR / news / Loughran-McDonald caches (large, re-fetchable)
 python-api/data/edgar/
+python-api/data/xbrl/
 python-api/data/news/
 python-api/data/lm/
