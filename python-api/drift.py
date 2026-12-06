@@ -286,8 +286,8 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
             " (select q.d from (select e.report_date d from raw.earnings e"
             "  where e.ticker = l.ticker and e.report_date < l.report_date"
             "  order by e.report_date desc offset 2 limit 1) q where l.report_date - q.d between 250 and 300)"
-            # beta on ^GSPC over the latest 252 returns: the study's abnormal return is against it
-            ", (select case when count(*) >= 120 then regr_slope(x.s, x.m) end from ("
+            # adjusted beta (Blume) on ^GSPC over the latest 252 returns; the study is against ^GSPC
+            ", (select case when count(*) >= 120 then 0.67 * regr_slope(x.s, x.m) + 0.33 end from ("
             "  select ln(y.adj_close / lag(y.adj_close) over w) s, ln(y.mc / lag(y.mc) over w) m,"
             "         row_number() over (order by y.date desc) rn"
             "  from (select p.date, p.adj_close, g.close mc from raw.daily_prices p"

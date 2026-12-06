@@ -1,9 +1,9 @@
--- The stock's beta on ^GSPC, so the equity premium on an unhedged trade scales by it.
+-- The stock's adjusted beta on ^GSPC, so the equity premium on an unhedged trade scales by it.
 
 alter table drift.setups add column beta float8;
 
 comment on column drift.setups.beta is
-  'Slope of the stock''s latest 252 daily log returns on ^GSPC''s at the snapshot; null with fewer than 120 overlapping returns.';
+  'Adjusted beta: 0.67 x the slope of the stock''s latest 252 daily log returns on ^GSPC''s, plus 0.33; null with fewer than 120 overlapping returns.';
 
 -- Replacing the view with a column appended keeps existing grants.
 create or replace view public.drift_setups

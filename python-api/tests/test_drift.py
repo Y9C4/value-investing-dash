@@ -421,5 +421,5 @@ def test_a_candidates_year_earlier_report_sets_its_estimated_next_report():
 def test_the_candidate_query_computes_beta_on_the_index_and_the_row_carries_it():
     out, conn, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None, 1.3)])
     q = next(q for q in conn.queries if "from public.drift_latest" in q)
-    assert "regr_slope" in q and "'^GSPC'" in q and "limit 253" in q and ">= 120" in q
+    assert "0.67 * regr_slope" in q and "+ 0.33" in q and "'^GSPC'" in q and "limit 253" in q and ">= 120" in q
     assert rows["GOOD"]["beta"] == 1.3 and "beta" in drift.SETUP_COLUMNS

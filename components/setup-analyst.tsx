@@ -227,7 +227,7 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
         <Slider
           id="erp"
           label="Equity premium"
-          info={`The extra yearly return the model credits the market for carrying risk, on top of the risk-free rate. The stock earns it times its beta (${setup.beta == null ? "not known yet" : `${setup.beta.toFixed(2)} on the S&P 500, over the last 252 sessions`}). A bull trade gains from it and a bear trade loses.`}
+          info={`The extra yearly return the model credits the market for carrying risk, on top of the risk-free rate. The stock earns it times its adjusted beta (${setup.beta == null ? "not known yet" : `${setup.beta.toFixed(2)}: 0.67 times its beta on the S&P 500 over the last 252 sessions, plus 0.33`}). A bull trade gains from it and a bear trade loses.`}
           value={erp}
           min={0}
           max={0.08}
