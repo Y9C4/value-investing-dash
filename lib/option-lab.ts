@@ -261,10 +261,10 @@ function quantile(vals: Float64Array, q: number, hs: number, entry: number, cap:
   return Math.max(-1, (vals[asc ? N - 1 : 0] - hs - entry) / cap)
 }
 
-/** Return per unit of risk per session; with zero sd it is the return itself, which keeps the sign. */
 /** Sessions per year: `score * ANNUALISE` is the annualised, Sharpe-like figure shown to people. */
 export const ANNUALISE = Math.sqrt(252)
 
+/** Return per unit of risk per session; with zero sd it is the return itself, which keeps the sign. */
 export const returnPerRisk = (expectedReturn: number, sd: number, h: number) =>
   sd < 1e-9 ? expectedReturn : expectedReturn / (sd * Math.sqrt(h))
 
