@@ -135,15 +135,15 @@ export async function loadDriftSetups(ticker?: string, fresh?: boolean): Promise
 }
 
 // Throws on an empty read so unstable_cache stores nothing; fresh reads keep the 2MB bodies out of the data cache.
-const cachedToday = unstable_cache(
-  async (): Promise<TodaySetup[]> => {
-    const [all, study] = await Promise.all([loadDriftSetups(undefined, true), loadDriftStudy(true)])
-    if (!all.length || !study) throw new Error("no drift setups")
-    return all.map((row) => toTodaySetup(row, study.curve))
-  },
-  ["drift-today"],
-  { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] },
-)
+async function readToday(): Promise<TodaySetup[]> {
+  const [all, study] = await Promise.all([loadDriftSetups(undefined, true), loadDriftStudy(true)])
+  if (!all.length || !study) throw new Error("no drift setups")
+  return all.map((row) => toTodaySetup(row, study.curve))
+}
+// unstable_cache rejects revalidate: 0, which is the development setting.
+const cachedToday = REVALIDATE_SECONDS === 0
+  ? readToday
+  : unstable_cache(readToday, ["drift-today"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
 
 /** Empty when Supabase is unconfigured or unreachable; cached for REVALIDATE_SECONDS otherwise. */
 export const loadTodaySetups = () => cachedToday().catch((): TodaySetup[] => [])
