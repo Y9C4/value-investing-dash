@@ -93,3 +93,17 @@ def test_resume_skips_ok_and_retries_errors(tmp_path):
     edgar.fetch(third, ["AAPL"], ciks, "2015-01-01", tmp_path)
     assert [u for u in third.urls if u.endswith("-index.htm")] == [
         f"{edgar.ARCHIVES}320193/000032019315000009/0000320193-15-000009-index.htm"]
+
+
+def test_old_cik_filings_are_listed_with_their_own_cik(monkeypatch):
+    monkeypatch.setitem(edgar.OLD_CIKS, "AAPL", [999])
+    rows = edgar.list_filings(FakeClient(), "AAPL", 320193, "2015-01-01")
+    assert {r["cik"] for r in rows} == {320193, 999}
+    assert all(r["ticker"] == "AAPL" for r in rows)
+
+
+def test_gaps_flags_late_first_filing_and_missing_tickers(tmp_path):
+    rows = {a: {"ticker": t, "accession": a, "filing_date": d} for a, t, d in
+            [("1", "OLD", "2015-03-01"), ("2", "NEW", "2020-01-01")]}
+    edgar.save_manifest(tmp_path, rows)
+    assert edgar.gaps(tmp_path, ["OLD", "NEW", "NONE"]) == ["NEW", "NONE"]

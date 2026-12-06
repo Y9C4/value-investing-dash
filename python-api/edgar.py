@@ -26,6 +26,9 @@ WORKERS = 10  # enough in-flight requests for the limiter, not latency, to set t
 SAVE_EVERY = 200
 SUBMISSIONS = "https://data.sec.gov/submissions/"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
+# tickers whose filings sit partly under an earlier CIK (company_tickers.json only gives the current one)
+OLD_CIKS = {"XOM": [34088]}
+GAP_CUTOFF = "2016-06-30"
 COLUMNS = ["ticker", "cik", "accession", "form", "filing_date", "acceptance_raw", "accepted_et",
            "items", "exhibit_type", "exhibit_file", "fetched_at", "status"]
 
@@ -139,11 +142,14 @@ def save_manifest(root: Path, rows: dict):
 
 
 def list_filings(client: Client, ticker: str, cik: int, since: str) -> list[dict]:
-    js = client.get(f"{SUBMISSIONS}CIK{cik:010d}.json").json()
-    rows = parse_submissions(js, since)
-    for name in older_pages(js, since):
-        rows += parse_submissions(client.get(SUBMISSIONS + name).json(), since)
-    return [{**r, "ticker": ticker, "cik": cik} for r in rows]
+    out = []
+    for c in [cik, *OLD_CIKS.get(norm_ticker(ticker), [])]:
+        js = client.get(f"{SUBMISSIONS}CIK{c:010d}.json").json()
+        rows = parse_submissions(js, since)
+        for name in older_pages(js, since):
+            rows += parse_submissions(client.get(SUBMISSIONS + name).json(), since)
+        out += [{**r, "ticker": ticker, "cik": c} for r in rows]
+    return out
 
 
 def fetch_filing(client: Client, root: Path, f: dict) -> dict:
@@ -210,13 +216,23 @@ def universe() -> list[str]:
         return [r[0] for r in conn.execute("select ticker from raw.company_profile where in_universe order by ticker")]
 
 
+def gaps(root: Path, tickers: list[str]) -> list[str]:
+    """Tickers with no manifest rows (unmapped) or whose earliest 8-K is after GAP_CUTOFF (a likely CIK change)."""
+    first = load_manifest(root).groupby("ticker").filing_date.min()
+    return [t for t in tickers if first.get(t, "9999") > GAP_CUTOFF]
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("fetch")
     p.add_argument("--tickers")
     p.add_argument("--since", default="2015-01-01")
+    sub.add_parser("gaps")
     a = ap.parse_args()
+    if a.cmd == "gaps":
+        print("\n".join(gaps(cache_dir(), universe())))
+        return
     client = Client()
     tickers = a.tickers.split(",") if a.tickers else universe()
     t0 = time.time()
