@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { bsPrice } from "./option-lab.ts"
-import { latestRun, legsLabel, toEngine } from "./drift-setups.ts"
+import { chooseTrades, latestRun, legsLabel, toEngine } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
@@ -78,4 +78,15 @@ test("a chain with calls and puts passes both through", () => {
 test("the latest run is the newest fetched_at, null without setups", () => {
   assert.equal(latestRun([{ fetched_at: "2026-12-04T22:00:00+00:00" }, { fetched_at: "2026-12-05T22:00:00+00:00" }]), "2026-12-05T22:00:00+00:00")
   assert.equal(latestRun([]), null)
+})
+
+test("the row's drift standard errors reach the engine and each choice carries its cautious return", () => {
+  assert.equal(toEngine(row, curve)!.setup.driftSe, undefined)
+  const driftSe = Array.from({ length: 61 }, (_, d) => (d > 20 ? 0.001 : null))
+  assert.deepEqual(toEngine({ ...row, drift_se: driftSe }, curve)!.setup.driftSe, driftSe)
+  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
+  const choice = chooseTrades({ ...row, days_elapsed: 1, drift_se: driftSe.map((_, d) => (d > 1 ? 0.001 : null)) }, long)?.any
+  assert.ok(choice && choice !== "untradable" && typeof choice.cautiousReturn === "number")
+  const none = chooseTrades({ ...row, days_elapsed: 1 }, long)?.any
+  assert.ok(none && none !== "untradable" && none.cautiousReturn === null)
 })

@@ -16,7 +16,7 @@ import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 import { chooseTrades, daysLabel, latestRun, legsLabel, type Slot } from "@/lib/drift-setups"
-import { DEFAULTS } from "@/lib/option-lab"
+import { DEFAULTS, hasEdge } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
@@ -107,7 +107,8 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
   // A setup the latest run could not refresh is shown with its old quotes but is not a current recommendation.
   const priced = rows.flatMap((r) => (r.best && !r.stale ? [r.best] : []))
-  const holdDays = median(priced.filter((c) => c.best.expectedReturn > 0).map((c) => c.best.h))
+  const edged = priced.filter((c) => hasEdge(c.best.expectedReturn, c.cautiousReturn))
+  const holdDays = median(edged.map((c) => c.best.h))
   const fifth = bear ? "Bottom-fifth" : "Top-fifth"
   const stats = [
     {
@@ -116,9 +117,9 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
       value: String(rows.length),
     },
     {
-      label: "Positive expected return",
-      info: "Setups whose best trade has an average return above zero after the bid-ask cost, out of those with a priced trade.",
-      value: `${priced.filter((c) => c.best.expectedReturn > 0).length} of ${priced.length}`,
+      label: "With an edge",
+      info: "Setups whose best trade has an average return above zero after the bid-ask cost, even with the drift at the cautious end of its 90% interval, out of those with a priced trade.",
+      value: `${edged.length} of ${priced.length}`,
     },
     {
       label: "Median best expected return",
@@ -224,9 +225,10 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   {rows.map(({ setup: s, best, untradable, stale }) => {
                     const r = best?.best
                     const gap = !r || !best
+                    const edge = !gap && hasEdge(r.expectedReturn, best.cautiousReturn)
                     const dash = (cls?: string) => <TableCell className={cn("font-figure", cls)}>{DASH}</TableCell>
                     return (
-                      <TableRow key={`${s.ticker}-${s.report_date}`} className={cn("relative", (gap || r.expectedReturn <= 0) && "text-muted-foreground")}>
+                      <TableRow key={`${s.ticker}-${s.report_date}`} className={cn("relative", !edge && "text-muted-foreground")}>
                         <TableCell>
                           <Link
                             href={drift.setupHref(s.ticker)}
@@ -272,7 +274,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                           <>
                             <TableCell className="font-figure">{shortDate.format(dateOnly(s.entry_date))}</TableCell>
                             <TableCell className="font-figure">
-                              {r.expectedReturn > 0 ? (
+                              {edge ? (
                                 <>
                                   {shortDate.format(dateOnly(r.exitDate))} <span className="text-muted-foreground">· {r.h}d</span>
                                 </>
@@ -280,7 +282,11 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                                 <span className="inline-flex items-center gap-1">
                                   No edge
                                   <Info title="No edge" side="bottom" className="relative z-10">
-                                    The least-bad structure is still shown, but every combination of expiry, strikes and holding period is expected to lose after costs.
+                                    {r.expectedReturn > 0
+                                      ? best.cautiousReturn === null
+                                        ? "The drift has no confidence interval for this setup yet, so its trade is not recommended."
+                                        : `The best trade is expected to make ${formatSignedPct(r.expectedReturn, 1)} after costs, but ${formatSignedPct(best.cautiousReturn, 1)} with the drift at the cautious end of its 90% interval.`
+                                      : "The least-bad structure is still shown, but every combination of expiry, strikes and holding period is expected to lose after costs."}
                                   </Info>
                                 </span>
                               )}

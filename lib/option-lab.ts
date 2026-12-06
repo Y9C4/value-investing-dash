@@ -9,6 +9,8 @@ export type Setup = {
   daysElapsed: number
   side: Side
   curve: number[]
+  /** By day: the standard error of curve[day] - curve[daysElapsed]; absent until the snapshot computes it. */
+  driftSe?: (number | null)[] | null
 }
 
 export type Quote = {
@@ -113,6 +115,8 @@ function dayOf(iso: string): number {
 }
 
 const Z90 = 1.2815515655446004
+// One-sided 95%: the cautious end of a 90% interval.
+const Z_CAUTIOUS = 1.6448536269514722
 
 const ISO = new Map<number, string>()
 const isoOf = (day: number) => {
@@ -435,13 +439,33 @@ export function pickRecommended<C extends { best: { liquidity: number; flags: st
   return ranked.find(eligible) ?? null
 }
 
-function recommend(ranked: Candidate[]): { recommended: Candidate | null; reason: string } {
+/** Expected return with the drift at the cautious end of its 90% interval; null without a standard error. */
+export function cautiousReturn(setup: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, assumptions: Partial<Assumptions> = {}): number | null {
+  const day = setup.daysElapsed + c.best.h
+  const se = setup.driftSe?.[day]
+  if (se == null) return null
+  const curve = [...setup.curve]
+  curve[day] -= (setup.side === "bull" ? 1 : -1) * Z_CAUTIOUS * se
+  return evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions).expectedReturn
+}
+
+/** A trade has an edge only if it still earns after costs with the drift at the cautious end. */
+export const hasEdge = (expectedReturn: number, cautious: number | null) => expectedReturn > 0 && cautious !== null && cautious > 0
+
+const pct = (x: number) => `${(x * 100).toFixed(1)}%`
+
+function recommend(ranked: Candidate[], setup: Setup, A: Assumptions): { recommended: Candidate | null; reason: string } {
   const top = ranked[0]
   if (!top) return { recommended: null, reason: "" }
   const recommended = pickRecommended(ranked)
   if (!recommended) return { recommended: null, reason: "No tradable trade: every candidate fails liquidity or carries assignment risk" }
   if (!(recommended.best.expectedReturn > 0)) {
     return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to lose ${(-recommended.best.expectedReturn * 100).toFixed(1)}% of capital at risk after costs` }
+  }
+  const cautious = cautiousReturn(setup, recommended, A)
+  if (cautious === null) return { recommended: null, reason: `No edge yet: the drift has no confidence interval for the best tradable trade (${name(recommended)})` }
+  if (!hasEdge(recommended.best.expectedReturn, cautious)) {
+    return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but ${pct(cautious)} with the drift at the cautious end of its 90% interval` }
   }
   recommended.recommended = true
   const points = (a: Candidate, b: Candidate) => ((a.best.expectedReturn - b.best.expectedReturn) * 100).toFixed(1)
@@ -520,5 +544,5 @@ export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assum
     verticals(bull ? qs.P : qs.C, bull ? "bull put spread" : "bear call spread", -1, bull ? -1 : 1)
   }
   const candidates = out.sort((a, b) => b.best.expectedReturn - a.best.expectedReturn)
-  return { candidates, ...recommend(candidates) }
+  return { candidates, ...recommend(candidates, setup, A) }
 }

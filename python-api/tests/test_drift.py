@@ -4,6 +4,7 @@ import json
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -306,3 +307,42 @@ def test_a_ticker_without_an_earnings_dates_method_is_unknown():
 
     _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Bare)
     assert rows["GOOD"]["timing"] == "unknown"
+
+
+def test_clustered_se_is_the_plain_standard_error_when_every_event_is_its_own_cluster():
+    x = np.array([[0.01], [0.03], [-0.02], [0.04]])
+    se = drift.clustered_se(x, np.arange(4))
+    assert se[0] == pytest.approx(x.std(ddof=1) / 2)
+
+
+def test_a_duplicated_event_in_the_same_week_adds_no_confidence():
+    a = np.array([[0.01], [0.03], [-0.02]])
+    twice = np.repeat(a, 2, axis=0)
+    assert drift.clustered_se(twice, np.repeat(np.arange(3), 2))[0] == pytest.approx(drift.clustered_se(a, np.arange(3))[0])
+    assert drift.clustered_se(twice, np.arange(6))[0] < drift.clustered_se(a, np.arange(3))[0]
+
+
+def test_missing_days_are_left_out_of_each_days_standard_error():
+    x = np.array([[0.01, 0.02], [0.03, np.nan], [-0.02, 0.0]])
+    se = drift.clustered_se(x, np.arange(3))
+    assert se[1] == pytest.approx(np.std([0.02, 0.0], ddof=1) / np.sqrt(2))
+
+
+def test_each_setup_stores_its_sides_drift_se_from_its_days_elapsed():
+    def path(slope):
+        return [0.0] + [slope * d for d in range(61)]
+
+    events = [(True, date(2025, 1, 6), path(0.001)), (True, date(2025, 1, 13), path(0.002)),
+              (True, date(2025, 1, 20), path(0.0)), (False, date(2025, 1, 6), path(-0.001))]
+    conn = WriteConn({
+        "from public.drift_latest": [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)],
+        "from raw.daily_prices": [(date(2026, 12, 4),)],
+        "from warehouse.market": [(0.04,)],
+        "from drift.events": events,
+    })
+    drift.snapshot_setups(conn, ticker_client=FakeTicker)
+    se = dict(zip(drift.SETUP_COLUMNS, conn.inserted[0]))["drift_se"]
+    assert len(se) == 61 and se[:21] == [None] * 21
+    # day 40 minus day 20 is 20 x slope: 0.02, 0.04 and 0, one event a week
+    assert se[40] == pytest.approx(np.std([0.02, 0.04, 0.0], ddof=1) / np.sqrt(3))
+    assert "%s::float8[]" in conn.query

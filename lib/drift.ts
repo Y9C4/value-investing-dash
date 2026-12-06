@@ -57,6 +57,8 @@ export type DriftSetup = {
   /** Null until the migration adding report timing is applied, or when Yahoo has no time for the report. */
   announced_at?: string | null
   timing?: "bmo" | "amc" | "during" | "unknown" | null
+  /** By day 0..60: standard error of the side's mean drift from days_elapsed; null until snapshotted. */
+  drift_se?: (number | null)[] | null
 }
 
 /** A fifth's mean return against the average reporting stock in the same quarter, `horizon` days after day +1. */
