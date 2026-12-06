@@ -40,8 +40,8 @@ def test_filing_accepted_at_16_00_maps_to_the_next_session_and_never_before_acce
 
 def test_same_firm_same_day_filings_merge_and_9_01_is_ignored():
     sess = fd.sessions_of(px_for("A", "B"))
-    f, t = filings([("A", "a1", "2018-01-19 17:00", ["5.02", "9.01"]),  # after the close Friday: Monday
-                    ("A", "a2", "2018-01-22 09:00", ["8.01"]),  # Monday morning: the same day 0
+    f, t = filings([("A", "a2", "2018-01-22 09:00", ["8.01"]),  # Monday morning: the same day 0 (listed first: order must not matter)
+                    ("A", "a1", "2018-01-19 17:00", ["5.02", "9.01"]),  # after the close Friday: Monday
                     ("B", "b1", "2018-01-22 09:00", ["8.01"]),
                     ("A", "a3", "2018-02-01 09:00", ["9.01"])])
     m = fd.merged_filings(f, t, sess)
@@ -68,30 +68,39 @@ def test_7_01_and_8_01_within_two_sessions_of_earnings_are_dropped_and_merged_2_
     assert sorted(ev.accession) == ["x37", "x43", "y41"]
 
 
-def test_with_8k_window_uses_material_items_only_and_the_sensitivity_window():
-    px = px_for("A", "B")
+def test_with_8k_window_counts_material_items_and_2_02_and_the_sensitivity_window():
+    px = px_for("A", "B", "C")
     sess = fd.sessions_of(px)
     d = pd.bdate_range(START, periods=120)
     at = lambda k: f"{d[k]:%Y-%m-%d} 10:00"
     f, t = filings([("A", "a-1", at(49), ["1.01"]),  # session before the shock: tagged
                     ("A", "a+2", at(52), ["5.02"]),  # only inside [0, +4]
-                    ("B", "b0", at(50), ["5.07"]),  # routine item: not material
-                    ("B", "b0e", at(50), ["2.02"]),  # earnings: not material
-                    ("B", "b-2", at(48), ["1.01"])])  # too early for [-1, 0]
-    ev = fd.item_events(fd.merged_filings(f, t, sess), sess, {})
-    mat = fd.material_filings(ev)
-    shocks = pd.DataFrame({"ticker": ["A", "B"], "date": [d[50], d[50]]})
-    assert fd.tag_with_8k(shocks, mat, sess, -1, 0).tolist() == [True, False]
-    assert fd.tag_with_8k(shocks, mat, sess, 0, 4).tolist() == [True, False]
-    late = pd.DataFrame({"ticker": ["A"], "date": [d[50]]})
-    assert not fd.tag_with_8k(late, mat[mat.accepted_et > "2018-03-01"], sess, 0, 0).any()
+                    ("B", "b0e", at(50), ["2.02"]),  # an off-cycle release is a disclosure for H3
+                    ("B", "b-2", at(48), ["1.01"]),  # too early for [-1, 0]
+                    ("C", "c0", at(50), ["5.07"])])  # routine item: not material
+    mat = fd.material_filings(fd.merged_filings(f, t, sess))
+    assert sorted(mat.ticker) == ["A", "A", "B", "B"]
+    shocks = pd.DataFrame({"ticker": ["A", "B", "C"], "date": [d[50]] * 3})
+    assert fd.tag_with_8k(shocks, mat, sess, -1, 0).tolist() == [True, True, False]
+    assert fd.tag_with_8k(shocks, mat, sess, 0, 0).tolist() == [False, True, False]
+    assert fd.tag_with_8k(shocks, mat, sess, 0, 4).tolist() == [True, True, False]
+
+
+def test_h3_covers_the_tickers_sharing_a_cik_and_only_dates_inside_the_cache():
+    f = pd.DataFrame({"ticker": "GOOG", "cik": 1, "accession": ["g1", "g2"],
+                      "accepted_et": pd.to_datetime(["2018-03-01 10:00", "2018-06-01 10:00"])})
+    g = fd.expand_ciks(f, ["GOOG", "GOOGL", "MSFT"], {"GOOGL": 1, "MSFT": 2})
+    assert sorted(set(g.ticker)) == ["GOOG", "GOOGL"] and len(g) == 4
+    shocks = pd.DataFrame({"ticker": ["GOOGL", "GOOGL", "GOOGL", "GOOG", "MSFT"],
+                           "date": pd.to_datetime(["2018-04-02", "2018-02-01", "2018-07-02", "2018-06-01", "2018-04-02"])})
+    assert fd.restrict_to_coverage(shocks, g).index.tolist() == [0, 3]  # inside the range, inclusive of the last day
 
 
 def test_signed_drift_flips_with_the_shock_direction():
     s = pd.DataFrame({"z": [3.0, -3.0, 3.0], "decile": [10, 1, 5], "drift_5": 0.01, "drift_20": 0.02, "drift_60": 0.03,
-                      "reaction": 0.1, "ar0": 0.05, "path": [np.ones(3)] * 3})
+                      "reaction": 0.1, "ar0": 0.05, "path_nan": [np.ones(3)] * 3})
     out = fd.signed(s)
-    assert list(out.drift_20) == [0.02, -0.02] and list(out.path.map(lambda p: p[0])) == [1.0, -1.0]
+    assert list(out.drift_20) == [0.02, -0.02] and list(out.path_nan.map(lambda p: p[0])) == [1.0, -1.0]
 
 
 def test_tone_terciles_use_only_the_previous_calendar_year():
@@ -149,3 +158,20 @@ def test_delta_tone_uses_only_earlier_releases_and_matching_takes_the_after_clos
     m = fd.match_releases(ev, rel, sess)
     assert m["shift"].tolist()[:2] == [1.0, 1.0]  # filed at 17:00 on the report date: day 0 is the next session
     assert m["fpos"].isna().iloc[2]  # release day 0 is two sessions away: no match
+
+
+def test_h6_terciles_and_the_item_threshold_work_on_one_row_per_filing(monkeypatch):
+    monkeypatch.setattr(fd, "MIN_ITEM_EVENTS", 2)
+    d = pd.Timestamp("2018-03-05")
+    items = pd.DataFrame({"ticker": ["A", "A", "A", "B"], "day0": [d, d, d + pd.Timedelta(days=1), d],
+                          "item": ["5.02", "1.01", "5.02", "8.01"]})
+    fil = fd.by_filing(items)
+    assert len(fil) == 3 and fil.set_index(["ticker", "day0"]).big.tolist() == [True, True, False]  # 5.02 qualifies; 1.01 and 8.01 do not
+    # 60 two-item filings are 120 item rows, but too few filings for the 100-event breakpoint minimum
+    rows = pd.DataFrame({"ticker": [f"T{i}" for i in range(60)] * 2, "item": ["5.02"] * 60 + ["8.01"] * 60,
+                         "day0": pd.Timestamp("2017-06-01"), "tone": np.linspace(-1, 1, 120)})
+    rows["date"] = rows.day0
+    assert len(fd.by_filing(rows)) == 60
+    nxt = pd.concat([rows, rows.assign(date=pd.Timestamp("2018-06-01"))])
+    assert fd.tone_terciles(fd.by_filing(nxt.assign(day0=nxt.date)))[1] == {}
+    assert fd.tone_terciles(nxt)[1] != {}  # on item rows the same data would have passed

@@ -62,6 +62,7 @@ def attach_paths(px: pd.DataFrame, ev: pd.DataFrame, reports: dict | None = None
         extra = {"day0": dates[n0], "ar0": ar[n0], "reaction": path[:, 2]}
         extra |= {c: path[:, h + 1] - path[:, 2] for c, h in HORIZONS.items()}
         extra["path"] = [None if np.isnan(p).any() else p for p in path]
+        extra["path_nan"] = list(path)  # the same path with NaN after the cap, for per-day means over events still in their window
         out.append(g.assign(**extra))
     return pd.concat(out, ignore_index=True) if out else ev.iloc[:0]
 

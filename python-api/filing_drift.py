@@ -6,6 +6,7 @@ Day 0 for a filing is text.day0 (after-close aware), rolled to the first session
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -21,11 +22,13 @@ import tone
 ITEMS = ["1.01", "1.02", "2.01", "2.03", "2.04", "2.05", "2.06", "4.02", "5.02", "7.01", "8.01"]  # decisions q4
 VOLUNTARY = {"7.01", "8.01"}  # dropped within NEAR sessions of an earnings date
 NEAR = 2
+MATERIAL = set(ITEMS) | {"2.02"}
 MIN_ITEM_EVENTS, MIN_TERCILE_EVENTS, MIN_FM_OBS = 300, 100, 20
 SHOCK_DECILES = [1, 2, 9, 10]
 T_BAR, MATCH_BAR = 3.0, 0.8
 COLS = ["reaction", "drift_5", "drift_20", "drift_60"]
 NO_8K, WITH_8K = "no material firm disclosure", "material 8-K"
+PATH_DAYS = 20  # the H3 figure stops here: few shocks keep a window past day 20
 FIGURES = Path(__file__).resolve().parent.parent / "reports" / "figures" / "event-drift-results"
 
 
@@ -53,7 +56,7 @@ def merged_filings(filings: pd.DataFrame, text: pd.DataFrame, sess: dict) -> pd.
     """One row per firm and day-0 session with the union of its items (9.01 ignored); 8-K/As are never in the manifest."""
     f = filings[filings.status == "ok"].merge(text[["accession", "day0", "tone", "tone_body"]], on="accession", how="left")
     f["day0"] = f.day0.fillna(f.accepted_et.map(tone.day0_date))
-    f = roll(sess, f)
+    f = roll(sess, f).sort_values("accepted_et", kind="stable")  # "first" is the earliest filing of the day
     g = f.groupby(["ticker", "s0"], as_index=False).agg(
         accession=("accession", "first"), accepted_et=("accepted_et", "min"), pos=("pos", "first"),
         items=("items", lambda s: sorted({i for it in s for i in it} - {"9.01"})),
@@ -82,9 +85,30 @@ def item_events(merged: pd.DataFrame, sess: dict, reports: dict) -> pd.DataFrame
     return e.drop(columns=["items"]).reset_index(drop=True)
 
 
-def material_filings(events: pd.DataFrame) -> pd.DataFrame:
-    """The filings behind the item events: H3's 'material 8-K' (accepted_et and pos carried from the events)."""
-    return events.drop_duplicates(["ticker", "day0"])[["ticker", "day0", "pos", "accepted_et"]]
+def material_filings(merged: pd.DataFrame) -> pd.DataFrame:
+    """H3's 'material 8-K': any merged filing with an H6 item or a 2.02 (off-cycle releases and preannouncements are disclosures)."""
+    return merged[merged["items"].map(lambda i: bool(set(i) & MATERIAL))][["ticker", "day0", "pos", "accepted_et"]]
+
+
+def by_filing(items: pd.DataFrame) -> pd.DataFrame:
+    """One row per merged filing; `big` = any of its items has >= MIN_ITEM_EVENTS item events."""
+    counts = items.item.value_counts()
+    big = items.item.isin(counts[counts >= MIN_ITEM_EVENTS].index).groupby([items.ticker, items.day0]).transform("any")
+    return items.assign(big=big).drop_duplicates(["ticker", "day0"]).drop(columns="item").reset_index(drop=True)
+
+
+def expand_ciks(filings: pd.DataFrame, tickers, mapped: dict) -> pd.DataFrame:
+    """Filings under every ticker that shares a CIK (GOOGL gets GOOG's), from the manifest's pairs plus ciks.json."""
+    pairs = pd.concat([filings[["ticker", "cik"]], pd.DataFrame(
+        [(t, mapped[edgar.norm_ticker(t)]) for t in tickers if edgar.norm_ticker(t) in mapped], columns=["ticker", "cik"])]).drop_duplicates().astype({"ticker": filings.ticker.dtype})
+    return filings.drop(columns="ticker").merge(pairs, on="cik").drop_duplicates(["ticker", "accession"]).reset_index(drop=True)
+
+
+def restrict_to_coverage(ev: pd.DataFrame, filings: pd.DataFrame) -> pd.DataFrame:
+    """Events of tickers in the manifest, dated between the ticker's first and last accepted_et."""
+    r = filings.groupby("ticker").accepted_et.agg(["min", "max"])
+    lo, hi = ev.ticker.map(r["min"]).dt.normalize(), ev.ticker.map(r["max"])
+    return ev[(ev.date >= lo) & (ev.date <= hi)]
 
 
 def tag_with_8k(shocks: pd.DataFrame, material: pd.DataFrame, sess: dict, lo: int, hi: int) -> pd.Series:
@@ -105,7 +129,7 @@ def signed(shocks: pd.DataFrame) -> pd.DataFrame:
     sgn = np.sign(s.z)
     for c in COLS + ["ar0"]:
         s[c] = s[c] * sgn
-    s["path"] = [None if p is None else p * k for p, k in zip(s.path, sgn)]
+    s["path_nan"] = [p * k for p, k in zip(s.path_nan, sgn)]
     return s
 
 
@@ -193,10 +217,20 @@ def _verdict(t, rule: bool = True) -> str:
     return "PASS" if np.isfinite(t) and abs(t) >= T_BAR and rule else "FAIL"
 
 
-def table(title: str, rows: list[tuple], cols: list[str]) -> None:
-    print(f"\n### {title}\n\n| group | n | " + " | ".join(f"{c} % | {c} t" for c in cols) + " |\n|---|---|" + "---|---|" * len(cols))
+SMALL60 = "drift_60 (small sample, events right after a report)"
+
+
+def table(title: str, rows: list[tuple], cols: list[str], ev: pd.DataFrame | None = None, group: str | None = None) -> None:
+    """With ev and group, also lists n with a full window at each horizon (paths end at the next report)."""
+    lab = lambda c: SMALL60 if c == "drift_60" and ev is not None else c
+    print(f"\n### {title}\n\n| group | n | " + " | ".join(f"{lab(c)} % | {lab(c)} t" for c in cols) + " |\n|---|---|" + "---|---|" * len(cols))
     for b, n, stats in rows:
         print(f"| {b} | {n} | " + " | ".join(f"{_fmt(m, True)} | {_fmt(t)}" for m, t in stats) + " |")
+    if ev is not None:
+        dc = [c for c in cols if c.startswith("drift")]
+        print("\n| group | " + " | ".join(f"n full {c}" for c in dc) + " |\n|---|" + "---|" * len(dc))
+        for b, *_ in rows:
+            print(f"| {b} | " + " | ".join(str(int(ev.loc[ev[group] == b, c].notna().sum())) for c in dc) + " |")
 
 
 def fm_table(title: str, rows: list[tuple]) -> None:
@@ -211,12 +245,14 @@ def main() -> int:
     args = ap.parse_args()
     start = time.monotonic()
     root = edgar.cache_dir()
-    filings, text = edgar.load_manifest(root), pd.read_parquet(root / "text.parquet")
+    text = pd.read_parquet(root / "text.parquet")
+    mapped = json.loads((root / "ciks.json").read_text()) if (root / "ciks.json").exists() else {}
     with dw.connect() as conn:
         conn.read_only = True
         prices, earnings, _ = ed.load(conn)
         devents = load_events(conn)
     px = ed.abnormal_returns(prices)
+    filings = expand_ciks(edgar.load_manifest(root), px.ticker.unique(), mapped)
     sess = sessions_of(px)
     reports = {t: np.sort(g.report_date.to_numpy().astype("datetime64[ns]")) for t, g in earnings.groupby("ticker")}
     print(f"# 8-K experiments (E4): {len(filings)} filings, {len(text)} texts, {filings.ticker.nunique()} tickers, "
@@ -225,15 +261,16 @@ def main() -> int:
     # H6
     merged = merged_filings(filings, text, sess)
     items = ed.attach_paths(px, item_events(merged, sess, reports), reports)
-    items["tercile"], cuts = tone_terciles(items)
     counts = items.item.value_counts()
-    big = items.item.map(counts) >= MIN_ITEM_EVENTS
-    top, bot = items.tercile.eq(3) & big, items.tercile.eq(1) & big
-    h6 = {c: (s, t, q) for c, s, t, q in quarterly_spread(items, top, bot, ["drift_5", "drift_20", "drift_60"])}
+    fil = by_filing(items)
+    fil["tercile"], cuts = tone_terciles(fil)
+    top, bot = fil.tercile.eq(3) & fil.big, fil.tercile.eq(1) & fil.big
+    h6 = {c: (s, t, q) for c, s, t, q in quarterly_spread(fil, top, bot, ["drift_5", "drift_20", "drift_60"])}
 
     # H3
-    shocks = ed.shock_events(px, earnings)
-    mat = material_filings(items)
+    all_shocks = ed.shock_events(px, earnings)
+    shocks = restrict_to_coverage(all_shocks, filings)
+    mat = material_filings(merged)
     s3 = signed(shocks.assign(with_8k=tag_with_8k(shocks, mat, sess, -1, 0)))
     s3["group"] = np.where(s3.with_8k, WITH_8K, NO_8K)
     s3b = s3.assign(group=np.where(tag_with_8k(s3, mat, sess, 0, 4), WITH_8K, NO_8K))
@@ -251,10 +288,11 @@ def main() -> int:
             "robustness: dTONE from the full narrative": ["surprise", "dtone_body"]}
     fm = {k: fama_macbeth(mm, "drift_60", v) for k, v in spec.items()}
     prim = fm["primary: SUE + dTONE"][1]
+    mm = mm.assign(drift_60=mm.drift_60 - mm.groupby("quarter").drift_60.transform("mean"))  # the quarter's average over all matched events
     ext = mm[mm.decile.isin([1, 2, 9, 10]) & mm.dtone.notna() & (mm.dtone != 0)]
     ext = ext.assign(panel=np.where(ext.decile >= 9, "SUE high, ", "SUE low, ") + np.where((ext.dtone > 0) == (ext.decile >= 9), "tone agrees", "tone disagrees"))
     panel_order = ["SUE high, tone agrees", "SUE high, tone disagrees", "SUE low, tone agrees", "SUE low, tone disagrees"]
-    panel = ed.summarize(ext, "panel", panel_order, ["drift_60"], True) if len(ext) else []
+    panel = ed.summarize(ext, "panel", panel_order, ["drift_60"], False) if len(ext) else []
 
     print("\n## Primary metrics (PASS needs |t| >= 3)\n\n| H | primary metric | value | t | n quarters | result |\n|---|---|---|---|---|---|")
     d, t, q = h3["drift_20"]
@@ -264,21 +302,24 @@ def main() -> int:
     print(f"| H5 | Fama-MacBeth dTONE-rank coefficient on drift_60, NW 2 lags, two-sided | {_fmt(prim[1], True)} % | {_fmt(prim[2])} | {prim[3]} | {_verdict(prim[2])} |")
 
     print("\n## H3 shocks with vs without a material 8-K")
-    print(f"\nItems: {', '.join(ITEMS)}; 2.02 filings excluded. Signed drift vs ^GSPC, extreme deciles pooled. "
+    cov = len(shocks) / max(len(all_shocks), 1)
+    print(f"\nShocks in the cache's tickers and dates: {len(shocks)} of {len(all_shocks)} ({cov:.1%})."
+          + (f" WARN (partial cache) H3 coverage {cov:.1%} < {MATCH_BAR:.0%}" if cov < MATCH_BAR else ""))
+    print(f"\nMaterial = any of {', '.join(ITEMS)} or 2.02 (off-cycle releases). Signed drift vs ^GSPC, extreme deciles pooled. "
+          "Paths end at the next report, so drift_60 rests on events right after a report. "
           f"'{NO_8K}' is not 'no news': analyst, media and macro news never shows up in an 8-K (E6 sizes the gap).")
     for title, ev in (("window [-1, 0] sessions (primary)", s3), ("sensitivity: filing day 0 in [0, +4] sessions", s3b)):
-        g = ev.group
-        table(f"H3 {title}", ed.summarize(ev, "group", [WITH_8K, NO_8K], COLS, False), COLS)
+        table(f"H3 {title}", ed.summarize(ev, "group", [WITH_8K, NO_8K], COLS, False), COLS, ev, "group")
         dd = h3 if ev is s3 else h3b
         print("\n| difference (with - without) | " + " | ".join(f"{c} {_fmt(dd[c][0], True)} % (t {_fmt(dd[c][1])}, {dd[c][2]} q)" for c in COLS) + " |")
-        print(f"\nfull drift_20 per group: " + ", ".join(f"{k} {int(ev.drift_20[g == k].notna().sum())}" for k in (WITH_8K, NO_8K)))
 
     print("\n## H6 8-K item study")
-    print(f"\n{len(items)} (filing, item) events after excluding 2.02, 9.01-only, 7.01/8.01 within {NEAR} sessions of earnings and merging same-day filings.")
-    table("H6 per item vs the average event in the quarter", ed.summarize(items, "item", ITEMS, COLS, True), COLS)
-    tc = items.dropna(subset=["tercile"]).assign(tercile=lambda d: d.tercile.map({1: "bottom", 2: "middle", 3: "top"}))
-    table("H6 tone terciles (previous-year breakpoints), all items, vs the average event", ed.summarize(tc, "tercile", ["bottom", "middle", "top"], COLS, True), COLS)
-    print("\n| spread top - bottom, items with >= %d events | " % MIN_ITEM_EVENTS + " | ".join(f"{c} {_fmt(h6[c][0], True)} % (t {_fmt(h6[c][1])}, {h6[c][2]} q)" for c in h6) + " |")
+    print(f"\n{len(items)} (filing, item) events in {len(fil)} filings after excluding 2.02, 9.01-only, 7.01/8.01 within {NEAR} sessions of earnings and merging same-day filings. "
+          "Terciles and the spread use one row per filing; paths end at the next report.")
+    table("H6 per item vs the average event in the quarter", ed.summarize(items, "item", ITEMS, COLS, True), COLS, items, "item")
+    tc = fil.dropna(subset=["tercile"]).assign(tercile=lambda d: d.tercile.map({1: "bottom", 2: "middle", 3: "top"}))
+    table("H6 tone terciles (previous-year breakpoints), all items, vs the average event", ed.summarize(tc, "tercile", ["bottom", "middle", "top"], COLS, True), COLS, tc, "tercile")
+    print("\n| spread top - bottom, filings with an item of >= %d events | " % MIN_ITEM_EVENTS + " | ".join(f"{c} {_fmt(h6[c][0], True)} % (t {_fmt(h6[c][1])}, {h6[c][2]} q)" for c in h6) + " |")
     print(f"\nitems qualifying: {sorted(counts[counts >= MIN_ITEM_EVENTS].index) or 'none'}")
 
     print("\n## H5 earnings-release tone x SUE")
@@ -291,11 +332,11 @@ def main() -> int:
     table("H5 drift_60 vs the average event by SUE extreme and dTONE direction", panel, ["drift_60"])
 
     fails = []
-    n = check_day0(items, "s0") + check_day0(rel, "s0")
+    n = check_day0(fil, "s0") + check_day0(rel, "s0")
     if n:
         fails.append(f"{n} filing day 0s fall before their acceptance date")
     for y, c in cuts.items():
-        prev = items[(items.date.dt.to_period("Y") == y - 1)].tone.dropna()
+        prev = fil[(fil.date.dt.to_period("Y") == y - 1)].tone.dropna()
         if not np.allclose(c, np.quantile(prev, [1 / 3, 2 / 3])):
             fails.append(f"tone breakpoints for {y} are not the {y - 1} quantiles")
     print()
@@ -321,12 +362,16 @@ def figures(s3, items, item_rows, panel) -> None:
 
     FIGURES.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(7, 4))
+    n_ax = ax.twinx()
+    days = np.arange(-1, PATH_DAYS + 1)
     for k in (WITH_8K, NO_8K):
-        p = np.array([p for p in s3.path[s3.group == k] if p is not None])
+        p = np.array(list(s3.path_nan[s3.group == k]))[:, : len(days)]  # events still in their window carry numbers
         if len(p):
-            ax.plot(np.arange(-1, ed.PATH_LEN - 1), p.mean(0) * 100, label=f"{k} (n={len(p)})")
+            line = ax.plot(days, np.nanmean(p, 0) * 100, label=f"{k} (n={len(p)})")[0]
+            n_ax.plot(days, (~np.isnan(p)).sum(0), ls=":", c=line.get_color())
     ax.axhline(0, c="grey", lw=0.5)
-    ax.set(xlabel="session from the shock", ylabel="signed CAR vs ^GSPC, %", title="H3 signed paths, extreme deciles")
+    ax.set(xlabel="session from the shock", ylabel="signed CAR vs ^GSPC, %", title="H3 signed paths, extreme deciles (dotted: events in window)")
+    n_ax.set_ylabel("events in window")
     ax.legend()
     fig.savefig(FIGURES / "h3_paths.png", dpi=150, bbox_inches="tight")
     fig2, ax = plt.subplots(figsize=(7, 4))
