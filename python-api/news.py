@@ -59,10 +59,18 @@ class Bucket:
 
 def get_page(session, bucket, params, headers, sleep=time.sleep) -> dict:
     for attempt in range(5):
+        last = attempt == 4
         bucket.take()
-        r = session.get(URL, params=params, headers=headers, timeout=30)
-        if r.status_code == 429 or r.status_code >= 500:
+        try:
+            r = session.get(URL, params=params, headers=headers, timeout=30)
+        except requests.RequestException:
+            if last:
+                raise
             sleep(2 ** attempt)
+            continue
+        if r.status_code == 429 or r.status_code >= 500:
+            if not last:
+                sleep(float(r.headers.get("Retry-After") or 2 ** attempt))
             continue
         r.raise_for_status()
         return r.json()
@@ -97,40 +105,80 @@ def _iso(ts) -> str:
     return pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _ts(x) -> pd.Timestamp:
+    t = pd.Timestamp(x)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
 def _load_state(root: Path, df: pd.DataFrame) -> dict:
-    """batch (comma-joined symbols) -> newest created_at fetched. A first-version list of done keys is converted from the data."""
+    """symbol -> {"start", "end"} covered. Older states are converted; a symbol with no usable mark is absent and refetched."""
     path = root / "batches.json"
     raw = json.loads(path.read_text()) if path.exists() else {}
-    if isinstance(raw, list):
-        raw = {k.split("|")[-1]: None for k in raw}
-        for k in raw:
-            syms = set(k.split(","))
-            raw[k] = _iso(df[df.symbols.map(lambda x: bool(syms.intersection(x)))].created_at.max())
-    return raw
+    first = _iso(_ts(START))  # the first runs fetched from START
+    if isinstance(raw, list):  # first version: done batch keys, no marks, so use each symbol's newest story
+        last = df.explode("symbols").groupby("symbols").created_at.max().dropna()
+        return {s: {"start": first, "end": _iso(last[s])}
+                for k in raw for s in k.split("|")[-1].split(",") if s in last.index}
+    out = {}
+    for k, v in raw.items():
+        if isinstance(v, dict):
+            out[k] = v
+        elif v and not pd.isna(pd.Timestamp(v)):  # second version: batch -> newest created_at, safe for each of its symbols
+            out |= {s: {"start": first, "end": v} for s in k.split(",")}
+    return out
+
+
+def _windows(state: dict, batch, start, end) -> list[tuple]:
+    """Merged time windows a batch needs: all of [start, end] for a new symbol; for a covered one the part before its start and from its end minus a day."""
+    need = []
+    for sym in batch:
+        c = state.get(sym)
+        if not c:
+            need.append((start, end))
+            continue
+        s0, e0 = _ts(c["start"]), _ts(c["end"])
+        if start < s0:
+            need.append((start, s0))
+        if end > e0 - OVERLAP:
+            need.append((max(start, e0 - OVERLAP), end))
+    out = []
+    for lo, hi in sorted(w for w in need if w[0] < w[1]):  # never start > end
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
 
 
 def fetch(session, tickers, start, end, root: Path, headers, bucket=None, sleep=time.sleep) -> pd.DataFrame:
-    """Per symbol batch, request only from its newest stored story minus a day; news.parquet is rewritten after each batch."""
+    """Per symbol, fetch only what its covered [start, end] lacks; news.parquet and batches.json are rewritten after each batch."""
     root.mkdir(parents=True, exist_ok=True)
     bucket = bucket or Bucket()
     df = load_news(root)
     state = _load_state(root, df)
+    start, end = _ts(start), _ts(end)
     syms = sorted(t.replace("-", ".") for t in tickers)  # Alpaca writes share classes as BRK.B
     for i in range(0, len(syms), BATCH):
         batch = syms[i:i + BATCH]
-        key = ",".join(batch)
-        since = _iso(max(pd.Timestamp(start, tz="UTC"), pd.Timestamp(state[key]) - OVERLAP)) if key in state else _iso(pd.Timestamp(start, tz="UTC"))
-        new = pd.DataFrame(fetch_batch(session, bucket, batch, since, end, headers, sleep), columns=COLUMNS)
+        got = []
+        for lo, hi in _windows(state, batch, start, end):
+            got += fetch_batch(session, bucket, batch, _iso(lo), _iso(hi), headers, sleep)
+        new = pd.DataFrame(got, columns=COLUMNS)
         new["created_at"] = pd.to_datetime(new.created_at, utc=True)
         df = pd.concat([df, new], ignore_index=True).drop_duplicates("id", keep="last").sort_values("id", ignore_index=True)
         _atomic(root, "news.parquet", lambda p: df.to_parquet(p, index=False))
-        if len(new):  # an empty batch keeps its old mark
-            state[key] = _iso(max(new.created_at.max(), pd.Timestamp(state[key]) if key in state else new.created_at.min()))
-        else:
-            state.setdefault(key, _iso(pd.Timestamp(start, tz="UTC")))
-        _atomic(root, "batches.json", lambda p: p.write_text(json.dumps(state, indent=0)))  # after the stories: a kill in between only repeats the batch
+        for sym in batch:
+            c = state.get(sym)
+            state[sym] = {"start": _iso(min(start, _ts(c["start"])) if c else start), "end": _iso(max(end, _ts(c["end"])) if c else end)}
+        _atomic(root, "batches.json", lambda p: p.write_text(json.dumps(state)))  # after the stories: a kill in between only repeats the batch
         print(f"batch {i // BATCH + 1}/{-(-len(syms) // BATCH)}: {len(new)} stories, {bucket.count} requests", file=sys.stderr)
     return df
+
+
+def load_coverage(root: Path) -> dict:
+    """DB-style ticker -> (start, end) fetched."""
+    raw = _load_state(root, load_news(root))
+    return {edgar.norm_ticker(k): (_ts(v["start"]), _ts(v["end"])) for k, v in raw.items()}
 
 
 def explode(df: pd.DataFrame) -> pd.DataFrame:
@@ -166,13 +214,19 @@ def tag(shocks, sess, stories, material):
 
 
 def story_tone(stories: pd.DataFrame, lm) -> pd.Series:
-    """LM tone of headline + summary per story row. `score_with(model)` would replace this once E5 exists."""
+    """LM tone of headline + summary per story row."""
     text = stories.headline.fillna("") + ". " + stories.summary.fillna("")
     return pd.Series([tone.score(t, lm)["tone"] for t in text], index=stories.index)
 
 
-def score_with(model):
-    raise NotImplementedError("E5 model scoring is deferred until E5 is built")
+def sample(shocks: pd.DataFrame, sess: dict, cov: dict) -> pd.DataFrame:
+    """H3's shocks (deciles 1-2, 9-10) whose news window, the close of day -2 to the close of day 0, lies inside the ticker's fetched [start, end]."""
+    ok = []
+    for t, d0 in zip(shocks.ticker, shocks.day0):
+        c = cov.get(t)
+        p = sess[t].searchsorted(np.datetime64(d0, "ns")) if t in sess else 0
+        ok.append(bool(c) and p >= 2 and c[0] <= _ts(sess[t][p - 2]) and _ts(d0) + pd.Timedelta(days=1) <= c[1])
+    return shocks[np.array(ok, bool) & shocks.decile.isin(fd.SHOCK_DECILES).to_numpy()].reset_index(drop=True)
 
 
 def _pct(n, d):
@@ -181,12 +235,13 @@ def _pct(n, d):
 
 def report(s: pd.DataFrame, stories: pd.DataFrame, hits_news, lm) -> None:
     n = len(s)
-    print(f"\nE2 shocks with day -1 on/after {START}: {n}")
+    print(f"\nE2 shocks in H3's sample (deciles 1-2, 9-10) with their news window inside the fetched range: {n}")
     print(f"material 8-K or 2.02 on day -1/0: {int(s.with_8k.sum())} ({_pct(s.with_8k.sum(), n)}); "
           f"Alpaca story: {int(s.with_news.sum())} ({_pct(s.with_news.sum(), n)}); "
           f"both: {int((s.with_8k & s.with_news).sum())} ({_pct((s.with_8k & s.with_news).sum(), n)})")
-    sign = np.sign(s.z)
-    s = s.assign(signed_5=s.drift_5 * sign, signed_20=s.drift_20 * sign)
+    sg = fd.signed(s)  # same rows and order: the sample is already the extreme deciles
+    s = s.assign(signed_5=sg.drift_5 * 100, signed_20=sg.drift_20 * 100, reaction=s.reaction * 100,
+                 drift_5=s.drift_5 * 100, drift_20=s.drift_20 * 100)
     print("\n| 8-K \\ Alpaca | Alpaca story | no Alpaca story |\n|---|---|---|")
     for e in (True, False):
         cells = []
@@ -197,10 +252,10 @@ def report(s: pd.DataFrame, stories: pd.DataFrame, hits_news, lm) -> None:
         print(f"| {'material 8-K' if e else 'no material 8-K'} | " + " | ".join(cells) + " |")
     print("\nSigned drift = drift x sign(z), so continuation is positive; cells are descriptive means, no tests.")
     print(f"Share of no-8-K shocks with an Alpaca story: {_pct((~s.with_8k & s.with_news).sum(), (~s.with_8k).sum())}")
-    t = story_tone(stories, lm)
     idx = [i for i, h in enumerate(hits_news) if len(h)]
+    t = story_tone(stories.loc[pd.Index(np.concatenate([hits_news[i] for i in idx])).unique()], lm) if idx else pd.Series(dtype=float)  # only stories matched to a shock
     d = s.iloc[idx].assign(tone=[t[hits_news[i]].mean() for i in idx])
-    print(f"\nLM tone (headline + summary, mean over the shock's stories) IC on {len(d)} shocks with a story (sanity check only):")
+    print(f"\nLM tone (headline + summary, mean over the shock's stories) IC on {len(d)} shocks with a story (sanity check only; raw tone vs raw returns):")
     for c in ("reaction", "drift_5", "drift_20"):
         x = d[["tone", c]].dropna()
         rho = spearmanr(x.tone, x[c])[0] if len(x) > 2 else np.nan
@@ -226,14 +281,9 @@ def study() -> int:
     filings = fd.expand_ciks(edgar.load_manifest(root), px.ticker.unique(), mapped)
     merged = fd.merged_filings(filings, pd.read_parquet(root / "text.parquet"), sess)
     shocks = fd.restrict_to_coverage(ed.shock_events(px, earnings), filings)  # no 8-K data is not "no 8-K"
-    # day -1 must be inside Alpaca's history
-    first = pd.Timestamp(START).to_datetime64()
-    shocks = shocks[[(p := sess[t].searchsorted(np.datetime64(d0, "ns"))) >= 1 and sess[t][p - 1] >= first
-                     for t, d0 in zip(shocks.ticker, shocks.day0)]].reset_index(drop=True)
+    shocks = sample(shocks, sess, load_coverage(cache_dir()))
     stories = explode(load_news(cache_dir()))
     s, hits = tag(shocks, sess, stories, fd.material_filings(merged))
-    for c in ("drift_5", "drift_20", "reaction"):  # in percent
-        s[c] = s[c] * 100
     report(s, stories, hits, tone.load_lm())
     return 0
 
