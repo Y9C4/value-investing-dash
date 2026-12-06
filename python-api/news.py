@@ -1,6 +1,6 @@
 """Alpaca news cross-check (E6): `python news.py fetch [--start D] [--end D]`, then `python news.py study` (2x2 of E2 shocks).
 
-Cache under NEWS_CACHE_DIR (default data/news): news.parquet and batches.json (completed symbol batches).
+Cache under NEWS_CACHE_DIR (default data/news): news.parquet and batches.json (per symbol batch, the newest created_at fetched).
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import requests
 from scipy.stats import spearmanr
 
 import edgar
+import filing_drift as fd
 import tone
 
 URL = "https://data.alpaca.markets/v1beta1/news"
@@ -25,7 +26,7 @@ START = "2026-04-29"  # the account's history starts here
 BATCH = 50  # symbols per request
 RATE_PER_MIN = 180  # the account allows 200
 BURST = 10  # a small bucket keeps any 60 s window under the limit
-MATERIAL = {"1.01", "1.02", "2.01", "2.03", "2.04", "2.05", "2.06", "4.02", "5.02", "7.01", "8.01"}
+OVERLAP = pd.Timedelta(days=1)  # a story can be indexed after its created_at
 COLUMNS = ["id", "created_at", "headline", "summary", "symbols", "source", "url"]
 
 CAVEAT = ('"Without a material 8-K" is not "without news": analyst, media and macro stories never appear in an 8-K, so the '
@@ -92,25 +93,42 @@ def _atomic(root: Path, name: str, write):
     os.replace(tmp, root / name)  # a kill mid-write keeps the old file
 
 
+def _iso(ts) -> str:
+    return pd.Timestamp(ts).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _load_state(root: Path, df: pd.DataFrame) -> dict:
+    """batch (comma-joined symbols) -> newest created_at fetched. A first-version list of done keys is converted from the data."""
+    path = root / "batches.json"
+    raw = json.loads(path.read_text()) if path.exists() else {}
+    if isinstance(raw, list):
+        raw = {k.split("|")[-1]: None for k in raw}
+        for k in raw:
+            syms = set(k.split(","))
+            raw[k] = _iso(df[df.symbols.map(lambda x: bool(syms.intersection(x)))].created_at.max())
+    return raw
+
+
 def fetch(session, tickers, start, end, root: Path, headers, bucket=None, sleep=time.sleep) -> pd.DataFrame:
-    """Fetch every batch of `tickers` not yet recorded as done; news.parquet is rewritten after each batch."""
+    """Per symbol batch, request only from its newest stored story minus a day; news.parquet is rewritten after each batch."""
     root.mkdir(parents=True, exist_ok=True)
     bucket = bucket or Bucket()
-    state = root / "batches.json"
-    done = set(json.loads(state.read_text())) if state.exists() else set()
     df = load_news(root)
+    state = _load_state(root, df)
     syms = sorted(t.replace("-", ".") for t in tickers)  # Alpaca writes share classes as BRK.B
     for i in range(0, len(syms), BATCH):
         batch = syms[i:i + BATCH]
-        key = f"{start}|{end}|{','.join(batch)}"
-        if key in done:
-            continue
-        new = pd.DataFrame(fetch_batch(session, bucket, batch, start, end, headers, sleep), columns=COLUMNS)
+        key = ",".join(batch)
+        since = _iso(max(pd.Timestamp(start, tz="UTC"), pd.Timestamp(state[key]) - OVERLAP)) if key in state else _iso(pd.Timestamp(start, tz="UTC"))
+        new = pd.DataFrame(fetch_batch(session, bucket, batch, since, end, headers, sleep), columns=COLUMNS)
         new["created_at"] = pd.to_datetime(new.created_at, utc=True)
         df = pd.concat([df, new], ignore_index=True).drop_duplicates("id", keep="last").sort_values("id", ignore_index=True)
         _atomic(root, "news.parquet", lambda p: df.to_parquet(p, index=False))
-        done.add(key)  # after the stories are saved: a kill in between only repeats the batch
-        _atomic(root, "batches.json", lambda p: p.write_text(json.dumps(sorted(done))))
+        if len(new):  # an empty batch keeps its old mark
+            state[key] = _iso(max(new.created_at.max(), pd.Timestamp(state[key]) if key in state else new.created_at.min()))
+        else:
+            state.setdefault(key, _iso(pd.Timestamp(start, tz="UTC")))
+        _atomic(root, "batches.json", lambda p: p.write_text(json.dumps(state, indent=0)))  # after the stories: a kill in between only repeats the batch
         print(f"batch {i // BATCH + 1}/{-(-len(syms) // BATCH)}: {len(new)} stories, {bucket.count} requests", file=sys.stderr)
     return df
 
@@ -123,35 +141,28 @@ def explode(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def material_filings(m: pd.DataFrame) -> pd.DataFrame:
-    """ticker, session of each 8-K with a material item (2.02-only and 9.01-only filings have none)."""
-    m = m[(m.form == "8-K") & (m.status == "ok")]
-    keep = m["items"].map(lambda its: bool(MATERIAL.intersection(its)))
-    f = m[keep]
-    return pd.DataFrame({"ticker": f.ticker.to_numpy(), "session": f.accepted_et.map(tone.day0_date).to_numpy()})
-
-
-def match(shocks: pd.DataFrame, dates: dict, ev: pd.DataFrame) -> list[pd.Index]:
+def match(shocks: pd.DataFrame, sess: dict, ev: pd.DataFrame) -> list[pd.Index]:
     """Per shock, the index labels of `ev` rows (ticker, session) whose session is day -1 or 0."""
     by = dict(tuple(ev.groupby("ticker")))
     out = []
     for s in shocks.itertuples():
-        g, d = by.get(s.ticker), dates[s.ticker]
-        if g is None:
+        g = by.get(s.ticker)
+        if g is None or s.ticker not in sess:
             out.append(pd.Index([]))
             continue
-        n0 = d.searchsorted(s.day0)
-        i = d.searchsorted(g.session.to_numpy())  # a weekend or holiday story belongs to the next session
+        d = sess[s.ticker]
+        n0 = d.searchsorted(np.datetime64(s.day0, "ns"))
+        i = d.searchsorted(g.session.to_numpy().astype("datetime64[ns]"))  # a weekend or holiday story belongs to the next session
         out.append(g.index[(i >= n0 - 1) & (i <= n0)])
     return out
 
 
-def tag(shocks, dates, stories, filings):
-    """Adds with_8k, with_news and cell; returns the shocks and each shock's matched story rows."""
-    hits_news, hits_8k = match(shocks, dates, stories), match(shocks, dates, filings)
-    s = shocks.assign(with_8k=[len(h) > 0 for h in hits_8k], with_news=[len(h) > 0 for h in hits_news])
+def tag(shocks, sess, stories, material):
+    """Adds with_8k (filing_drift's H3 tag over `material`), with_news and cell; also returns each shock's matched story rows."""
+    hits = match(shocks, sess, stories)
+    s = shocks.assign(with_8k=fd.tag_with_8k(shocks, material, sess, -1, 0), with_news=[len(h) > 0 for h in hits])
     s["cell"] = np.where(s.with_8k, "8-K", "no 8-K") + " / " + np.where(s.with_news, "Alpaca", "no Alpaca")
-    return s, hits_news
+    return s, hits
 
 
 def story_tone(stories: pd.DataFrame, lm) -> pd.Series:
@@ -171,7 +182,7 @@ def _pct(n, d):
 def report(s: pd.DataFrame, stories: pd.DataFrame, hits_news, lm) -> None:
     n = len(s)
     print(f"\nE2 shocks with day -1 on/after {START}: {n}")
-    print(f"material 8-K on day -1/0: {int(s.with_8k.sum())} ({_pct(s.with_8k.sum(), n)}); "
+    print(f"material 8-K or 2.02 on day -1/0: {int(s.with_8k.sum())} ({_pct(s.with_8k.sum(), n)}); "
           f"Alpaca story: {int(s.with_news.sum())} ({_pct(s.with_news.sum(), n)}); "
           f"both: {int((s.with_8k & s.with_news).sum())} ({_pct((s.with_8k & s.with_news).sum(), n)})")
     sign = np.sign(s.z)
@@ -190,7 +201,7 @@ def report(s: pd.DataFrame, stories: pd.DataFrame, hits_news, lm) -> None:
     idx = [i for i, h in enumerate(hits_news) if len(h)]
     d = s.iloc[idx].assign(tone=[t[hits_news[i]].mean() for i in idx])
     print(f"\nLM tone (headline + summary, mean over the shock's stories) IC on {len(d)} shocks with a story (sanity check only):")
-    for c in ("reaction", "drift_5"):
+    for c in ("reaction", "drift_5", "drift_20"):
         x = d[["tone", c]].dropna()
         rho = spearmanr(x.tone, x[c])[0] if len(x) > 2 else np.nan
         print(f"  Spearman(tone, {c}) = {_fmt(rho)}  (n={len(x)})")
@@ -205,21 +216,24 @@ def study() -> int:
     import dw
     import event_drift as ed
 
+    root = edgar.cache_dir()
+    mapped = json.loads((root / "ciks.json").read_text()) if (root / "ciks.json").exists() else {}
     with dw.connect() as conn:
         conn.read_only = True
         prices, earnings, _ = ed.load(conn)
     px = ed.abnormal_returns(prices)
-    dates = {t: pd.DatetimeIndex(g.date) for t, g in px.groupby("ticker")}
-    shocks = ed.shock_events(px, earnings)
+    sess = fd.sessions_of(px)
+    filings = fd.expand_ciks(edgar.load_manifest(root), px.ticker.unique(), mapped)
+    merged = fd.merged_filings(filings, pd.read_parquet(root / "text.parquet"), sess)
+    shocks = fd.restrict_to_coverage(ed.shock_events(px, earnings), filings)  # no 8-K data is not "no 8-K"
     # day -1 must be inside Alpaca's history
-    shocks = shocks[[dates[t].searchsorted(d0) >= 1 and dates[t][dates[t].searchsorted(d0) - 1] >= pd.Timestamp(START)
+    first = pd.Timestamp(START).to_datetime64()
+    shocks = shocks[[(p := sess[t].searchsorted(np.datetime64(d0, "ns"))) >= 1 and sess[t][p - 1] >= first
                      for t, d0 in zip(shocks.ticker, shocks.day0)]].reset_index(drop=True)
     stories = explode(load_news(cache_dir()))
-    filings = material_filings(edgar.load_manifest(edgar.cache_dir()))
-    s, hits = tag(shocks, dates, stories, filings)
-    for c in ("drift_5", "drift_20"):  # in percent
+    s, hits = tag(shocks, sess, stories, fd.material_filings(merged))
+    for c in ("drift_5", "drift_20", "reaction"):  # in percent
         s[c] = s[c] * 100
-    s["reaction"] = s.reaction * 100
     report(s, stories, hits, tone.load_lm())
     return 0
 
@@ -229,7 +243,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("fetch")
     p.add_argument("--start", default=START)
-    p.add_argument("--end", default=pd.Timestamp.now("UTC").strftime("%Y-%m-%d"))
+    p.add_argument("--end", default=_iso(pd.Timestamp.now("UTC")))
     sub.add_parser("study")
     a = ap.parse_args()
     t0 = time.time()
