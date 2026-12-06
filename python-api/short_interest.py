@@ -9,6 +9,7 @@ Abnormal return = a stock's return minus the equal-weighted universe mean that d
 from __future__ import annotations
 
 import argparse
+import email.utils
 import os
 import re
 import sys
@@ -27,7 +28,7 @@ import event_drift as ed
 import filing_drift as fd
 
 URL = "https://api.finra.org/data/group/otcMarket/name/consolidatedShortInterest"
-PAGE, RATE, LAG, FWD, VOL_WIN = 5000, 2, 8, 10, 20  # rows per request; req/s; business-day publication lag; forward sessions; DTC volume sessions
+PAGE, RATE, LAG, FWD, VOL_WIN = 5000, 2, 8, 10, 20  # rows per request; req/s; publication lag in sessions; forward sessions; DTC volume sessions
 MIN_XS, MIN_DATES, T_BAR, STALE = 100, 60, 3.0, pd.Timedelta(days=21)  # stocks per cross-section; dates for a verdict; |t| bar; max age of a DTC for the veto
 SPLIT = pd.Timestamp("2022-01-01")
 COLUMNS = ["ticker", "settlement_date", "short_shares", "finra_adv", "finra_dtc"]
@@ -43,6 +44,20 @@ def finra_symbol(ticker: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", ticker.upper())
 
 
+def retry_after(value: str | None) -> float:
+    """Seconds from a Retry-After header (delta-seconds or an HTTP date); 0 if absent or unparseable."""
+    if not value:
+        return 0.0
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    try:
+        return max(0.0, (email.utils.parsedate_to_datetime(value) - pd.Timestamp.now(tz="UTC")).total_seconds())
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def post(session: requests.Session, limiter: edgar.Limiter, body: dict, tries: int = 6) -> list:
     """Rows of one request; backs off on 429/5xx/network errors and honours Retry-After."""
     global REQUESTS
@@ -52,7 +67,7 @@ def post(session: requests.Session, limiter: edgar.Limiter, body: dict, tries: i
         try:
             r = session.post(URL, json=body, headers={"Accept": "application/json"}, timeout=60)
             if r.status_code in (429, 500, 502, 503, 504):
-                wait = float(r.headers.get("Retry-After") or 0) or 2 ** attempt * 2
+                wait = retry_after(r.headers.get("Retry-After")) or 2 ** attempt * 2
             else:
                 r.raise_for_status()
                 return r.json()
@@ -102,6 +117,7 @@ def fetch(tickers: list[str], root: Path, since: str, session=None, limiter=None
     path, empty = root / "short_interest.parquet", root / "empty.txt"
     have = pd.read_parquet(path) if path.exists() else pd.DataFrame(columns=COLUMNS).astype({"settlement_date": "datetime64[ns]"})
     blank = set(empty.read_text().split()) if empty.exists() else set()
+    # shortcut: dates already cached are never re-fetched, so tickers added to the universe later have no history; delete the cache to refill
     skip = {d.strftime("%Y-%m-%d") for d in have.settlement_date.unique()} | blank
     for date in settlement_dates(session, limiter, since):
         if date in skip:
@@ -109,7 +125,8 @@ def fetch(tickers: list[str], root: Path, since: str, session=None, limiter=None
         df = fetch_date(session, limiter, date, symbols)
         if df.empty:
             blank.add(date)
-            empty.write_text(" ".join(sorted(blank)))
+            empty.with_suffix(".tmp").write_text(" ".join(sorted(blank)))
+            os.replace(empty.with_suffix(".tmp"), empty)
             continue
         have = pd.concat([have, df], ignore_index=True)
         have.to_parquet(path.with_suffix(".tmp"), index=False)
@@ -121,6 +138,7 @@ def fetch(tickers: list[str], root: Path, since: str, session=None, limiter=None
 def split_factor(si: pd.DataFrame, splits: pd.DataFrame) -> pd.Series:
     """Product of split ratios dated after each row's settlement: raw.daily_prices volume is split-adjusted, FINRA shares are as reported."""
     by = {t: (g.date.to_numpy(), g.ratio.to_numpy()) for t, g in splits.groupby("ticker")}
+    # shortcut: fractional spin-off ratios are scaled like splits; revisit if the DTC/FINRA ratio check drifts
     out = np.ones(len(si))
     for i, (t, d) in enumerate(zip(si.ticker, si.settlement_date.to_numpy())):
         if t in by:
@@ -140,9 +158,11 @@ def dtc(si: pd.DataFrame, prices: pd.DataFrame, splits: pd.DataFrame) -> pd.Data
     return m.drop(columns="date").sort_values(["settlement_date", "ticker"]).reset_index(drop=True)
 
 
-def signal_dates(settlement: pd.Series) -> pd.Series:
-    # shortcut: holidays count as business days, so the signal can be 1-2 sessions early; upgrade with the ^GSPC session calendar
-    return pd.Series(pd.DatetimeIndex(settlement) + pd.offsets.BDay(LAG), index=settlement.index)
+def signal_dates(settlement: pd.Series, sessions) -> pd.Series:
+    """The LAG-th session strictly after settlement; NaT where `sessions` (sorted ^GSPC dates) does not reach it yet."""
+    sessions = pd.DatetimeIndex(sessions).astype("datetime64[ns]")
+    i = sessions.searchsorted(pd.DatetimeIndex(settlement).astype("datetime64[ns]"), side="right") + LAG - 1
+    return pd.Series(sessions.append(pd.DatetimeIndex([pd.NaT]))[np.minimum(i, len(sessions))], index=settlement.index)
 
 
 def quintile(x: pd.Series) -> pd.Series:
@@ -169,8 +189,9 @@ def forward(px: pd.DataFrame, d: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
-def build(si: pd.DataFrame, px: pd.DataFrame) -> pd.DataFrame:
-    d = si.assign(signal=signal_dates(si.settlement_date))
+def build(si: pd.DataFrame, px: pd.DataFrame, sessions) -> pd.DataFrame:
+    d = si.assign(signal=signal_dates(si.settlement_date, sessions))
+    d = d[d.signal.notna()]  # dropped, not extrapolated, until the 8th session exists
     d["quint"] = pd.concat([quintile(g.dtc) for _, g in d.groupby("settlement_date")]).reindex(d.index)
     return forward(px, d)
 
@@ -202,8 +223,10 @@ def veto(px: pd.DataFrame, db: pd.DataFrame, reports: dict, d: pd.DataFrame) -> 
     return ev.rename(columns={"quint": "dq"})
 
 
-def check(d: pd.DataFrame, ratio: float) -> list[str]:
+def check(d: pd.DataFrame, ratio: float, sessions) -> list[str]:
     f: list[str] = []
+    if n := int((~d.signal.isin(pd.DatetimeIndex(sessions))).sum()):
+        f.append(f"{n} signal dates are not ^GSPC sessions")
     if n := int((d.signal <= d.settlement_date).sum()):
         f.append(f"{n} signal dates are not after settlement")
     if n := int((d.entry.notna() & (d.entry < d.signal)).sum()):
@@ -251,7 +274,8 @@ def main() -> int:
         db = dr.load_events(conn)
     px = cd.benchmark(ed.abnormal_returns(prices))
     reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
-    d = build(dtc(si, prices, splits), px)
+    sessions = np.sort(prices[prices.ticker == ed.BENCH].date.unique())
+    d = build(dtc(si, prices, splits), px, sessions)
     ratio = float((d.dtc / d.finra_dtc.where(d.finra_dtc > 0)).median())
     pdt = per_date(d)
     print("# Study D: short interest, days-to-cover quintiles (H-D1); abnormal vs the equal-weighted universe mean, sum of 10 daily ARs\n")
@@ -261,7 +285,7 @@ def main() -> int:
     print(f"- rows with a DTC: {int(d.dtc.notna().sum())}; in a quintile: {int(d.quint.notna().sum())}; with a forward return: "
           f"{int((d.quint.notna() & d.ret.notna()).sum())}; dates with no spread (short of 10 forward sessions or under {MIN_XS} names): "
           f"{d.settlement_date.nunique() - int(pdt.spread.notna().sum())}")
-    print("\n## H-D1 primary (top - bottom DTC quintile, forward 10 sessions from the close of the signal date = settlement + 8 business days)\n")
+    print("\n## H-D1 primary (top - bottom DTC quintile, forward 10 sessions from the close of the signal date = the 8th ^GSPC session after settlement)\n")
     print("| hypothesis | mean spread % | NW(1) t | dates | verdict |\n|---|---|---|---|---|")
     print(_row("H-D1 Q5 - Q1 (< 0)", stat(pdt.spread), -1))
     print("\n## Quintiles (1 = lowest DTC)\n")
@@ -269,10 +293,11 @@ def main() -> int:
     for q in range(1, 6):
         s = stat(pdt[q]) if q in pdt else (np.nan,) * 3
         print(f"| {q} | {d.dtc[d.quint == q].mean():.2f} | {s[0] * 100:.2f} | {s[1]:.2f} | {s[2]} |")
-    print("\n## 2018-2021 vs 2022-2026 (descriptive: the same sign in both)\n")
+    halves = [stat(pdt.spread[m]) for m in (pdt.index < SPLIT, pdt.index >= SPLIT)]
+    print(f"\n## 2018-2021 vs 2022-2026 (descriptive; signs {'match' if np.sign(halves[0][0]) == np.sign(halves[1][0]) else 'differ'})\n")
     print("| period | mean spread % | NW(1) t | dates |\n|---|---|---|---|")
-    for name, m in (("2018-2021", pdt.index < SPLIT), ("2022-2026", pdt.index >= SPLIT)):
-        print(_row(name, stat(pdt.spread[m])))
+    for name, s in zip(("2018-2021", "2022-2026"), halves):
+        print(_row(name, s))
     ev = veto(px, db, reports, d)
     print("\n## Secondary: PEAD veto, SUE deciles 9-10 drift_20 by the latest published DTC quintile (descriptive; next-report cap)\n")
     print("| set | mean % | t | n | quarters |\n|---|---|---|---|---|")
@@ -282,7 +307,7 @@ def main() -> int:
     (_, diff, t, q), = fd.quarterly_spread(ev, ev.dq == 5, ev.dq < 5, ["drift_20"])
     print(f"\nQ5 minus quintiles 1-4: {diff * 100:.2f} % (t {t:.2f}, {q} quarters; negative would support a veto).")
     print("\nSurvivorship caveat: the universe is today's S&P 500, so long-only levels are biased upward; read these vs the average stock.")
-    failures = check(d, ratio)
+    failures = check(d, ratio, sessions)
     print()
     for x in failures:
         print(f"FAIL {x}")
