@@ -35,6 +35,7 @@ OVERLAP_TOL = 0.01
 SINCE = "2005-01-01"  # `items` is reliable from 2005
 EXTRA_OLD_CIKS = {"ORCL": [777676], "ETN": [31277], "VMC": [103973]}  # edgar.OLD_CIKS has XOM only
 WORKERS, RATE = 6, 8
+REFRESH_DAYS = 7  # a cached submissions file older than this is fetched again
 EPS_TAGS = ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted", "EarningsPerShareBasic"]
 EPS_COLS = ["cik", "tag", "fy", "fp", "form", "start", "end", "val", "filed", "accn"]
 QUARTER_DAYS, NINE_M_DAYS, YEAR_DAYS = (80, 100), (260, 290), (350, 380)
@@ -237,9 +238,9 @@ def build_prices(r: Path, tickers: list[str]) -> dict:
 
 
 def cik_reports(client: edgar.Client, r: Path, cik: int) -> pd.DataFrame:
-    """Item 2.02 8-Ks of one CIK from its submissions JSON and older pages, cached per CIK."""
+    """Item 2.02 8-Ks of one CIK from its submissions JSON and older pages, cached per CIK for REFRESH_DAYS."""
     p = r / "sub" / f"{cik}.parquet"
-    if p.exists():
+    if p.exists() and time.time() - p.stat().st_mtime < REFRESH_DAYS * 86400:  # else newer filings are missed
         return pd.read_parquet(p)
     js = edgar.get_json(client, f"{edgar.SUBMISSIONS}CIK{cik:010d}.json")
     rows = edgar.parse_submissions(js, SINCE)
@@ -436,11 +437,12 @@ def round_ratio(r: float) -> bool:
 
 
 def load_splits(r: Path) -> pd.DataFrame:
-    """yfinance splits before the DB's first price date (every ticker with a cached file) plus raw.splits from it on."""
+    """yfinance splits before the DB's first price date (cached tickers not dropped by `prices`) plus raw.splits from it on."""
     out = []
+    wrong = manifest_read(r).get("prices", {}).get("dropped_tickers", {})  # wrong-entity tickers: another security's splits
     for p in sorted((r / "yf").glob("*.parquet")):
         f = pd.read_parquet(p)
-        if p.stem == BENCH or "Stock Splits" not in f:
+        if p.stem == BENCH or p.stem in wrong or "Stock Splits" not in f:
             continue
         f = f[(f["Stock Splits"] > 0) & (f.index < DB_FIRST)]
         out.append(pd.DataFrame({"ticker": p.stem, "date": f.index, "ratio": f["Stock Splits"]}))
@@ -514,38 +516,43 @@ def splice_divs(divs: pd.DataFrame, r: Path) -> pd.DataFrame:
 
 
 def splice_earnings(earnings: pd.DataFrame, r: Path) -> pd.DataFrame:
-    """`earnings` plus a row for each pre-2015 Item 2.02 date with no row of the ticker within 3 days.
+    """`earnings` plus a row for each pre-2015 SRW event date (one release per fiscal period, so corrected or repeated 2.02s
+    are not extra reports) with no row of the ticker within 3 days.
 
-    With a `reported_eps` column, it becomes the XBRL EPS of the matching SRW event (nearest within 3 days, NaN if none), in
-    today's share basis, for every row: the H-A2 rank then has one definition for both halves."""
+    With a `reported_eps` column, a row takes the XBRL EPS of the matching SRW event (nearest within 3 days, in today's share
+    basis) and keeps its own value only where there is no match: H-A2's rank is XBRL wherever XBRL exists, no row is dropped."""
     tol = pd.Timedelta(days=3)
     ns = lambda d: d.astype({"report_date": "datetime64[ns]"}).sort_values("report_date")
-    rep = pd.read_parquet(r / "report_dates.parquet").rename(columns={"filing_date": "report_date"})
-    rep = ns(rep[rep.report_date < DB_FIRST][["ticker", "report_date"]])
+    ev = pd.read_parquet(r / "events_srw.parquet", columns=["ticker", "report_date", "eps", "filed"])
+    rep = ns(ev[ev.report_date < DB_FIRST][["ticker", "report_date"]])
     have = ns(earnings[["ticker", "report_date"]].assign(have=1))
     new = pd.merge_asof(rep, have, on="report_date", by="ticker", tolerance=tol, direction="nearest")
     out = pd.concat([earnings, new[new.have.isna()][["ticker", "report_date"]]], ignore_index=True)
     if "reported_eps" in out:
-        ev = pd.read_parquet(r / "events_srw.parquet", columns=["ticker", "report_date", "eps", "filed"]).dropna(subset=["eps"])
         sp, _ = split_filter(load_splits(r))
         parts = []
-        for t, g in ev.groupby("ticker"):
+        for t, g in ev.dropna(subset=["eps"]).groupby("ticker"):
             s_t = sp[sp.ticker == t]
             parts.append(g.assign(xeps=g.eps * cum_ratio(s_t, g.filed) / cum_ratio(s_t, [pd.Timestamp("2200-01-01")])[0]))
         x = ns(pd.concat(parts)[["ticker", "report_date", "xeps"]])
-        out = pd.merge_asof(ns(out.drop(columns="reported_eps")), x, on="report_date", by="ticker", tolerance=tol,
-                            direction="nearest").rename(columns={"xeps": "reported_eps"})
+        out = pd.merge_asof(ns(out), x, on="report_date", by="ticker", tolerance=tol, direction="nearest")
+        out = out.assign(reported_eps=out.xeps.fillna(out.reported_eps)).drop(columns="xeps")
     return out.sort_values(["ticker", "report_date"]).reset_index(drop=True)
 
 
 def splice_events(px: pd.DataFrame, r: Path) -> pd.DataFrame:
-    """drift.events-shaped frame on the SRW basis for the whole sample: `surprise` is the SUE and `decile` its within-quarter
-    decile (`decile_prev` the previous-quarter-breakpoint one), paths from `px` (event_drift.abnormal_returns of the spliced prices)."""
+    """drift.events-shaped frame on the SRW basis for the whole sample, paths from `px` (abnormal returns of the spliced prices).
+
+    `surprise` is the SUE; `decile` is on the previous quarter's breakpoints, as drift.events has it; `decile_q` is the
+    own-quarter decile (look-ahead: for labelled comparison only). Each path ends at the next report's day -2 close, as in
+    drift.events, with every SRW release date as a report."""
     ev = pd.read_parquet(r / "events_srw.parquet")
+    reports = {t: np.sort(g.report_date.to_numpy().astype("datetime64[ns]")) for t, g in ev.groupby("ticker")}
     ev = ev[ev.sue.notna() & ev.has_prices].assign(date=lambda d: d.report_date)
-    out = ed.attach_paths(px, ev, None).drop(columns=["path", "path_nan"])
-    return out.assign(surprise=out.sue)[["ticker", "report_date", "day0", "quarter", "surprise", "decile", "decile_prev",
-                                          "reaction", "drift_5", "drift_20", "drift_60"]].reset_index(drop=True)
+    out = ed.attach_paths(px, ev, reports).drop(columns=["path", "path_nan"])
+    out = out.assign(surprise=out.sue, decile_q=out.decile, decile=out.decile_prev)
+    return out[["ticker", "report_date", "day0", "quarter", "surprise", "decile", "decile_q",
+                "reaction", "drift_5", "drift_20", "drift_60"]].reset_index(drop=True)
 
 
 GAP_FROM, GAP_TO = "2015-01-06", "2015-03-31"

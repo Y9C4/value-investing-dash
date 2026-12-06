@@ -1,5 +1,8 @@
 """history.py on synthetic data: price stitch and drops, same-filing EPS pairs, derived Q4, split rescale, 2.02 join, deciles. No network."""
 
+import os
+import time
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -194,11 +197,12 @@ def test_thin_list_includes_tickers_with_no_release_in_the_span():
 def test_load_splits_uses_every_cached_ticker(tmp_path, monkeypatch):
     idx = pd.to_datetime(["2013-06-03", "2013-06-04"])
     (tmp_path / "yf").mkdir()
+    h.manifest_update(tmp_path, "prices", {"dropped_tickers": {"DROPPED": "zero_volume"}})
     for t, v in (("AAA", 2.0), ("DROPPED", 3.0), (h.BENCH, 5.0)):
         pd.DataFrame({"Stock Splits": [v, 0.0]}, index=idx).to_parquet(tmp_path / "yf" / f"{t}.parquet")
     monkeypatch.setattr(h, "read_db", lambda *a: [("AAA", T("2016-01-04").date(), 2.0)])
     sp = h.load_splits(tmp_path)
-    assert sorted(zip(sp.ticker, sp.ratio)) == [("AAA", 2.0), ("AAA", 2.0), ("DROPPED", 3.0)]
+    assert sorted(zip(sp.ticker, sp.ratio)) == [("AAA", 2.0), ("AAA", 2.0)]
 
 
 def test_ciks_of_looks_up_only_missing_tickers_and_reports_unmapped(tmp_path, monkeypatch, capsys):
@@ -223,18 +227,20 @@ def test_return_gap_compares_db_and_yfinance_returns_over_the_window():
 # ---- splice ----
 
 def hist_dir(tmp_path, monkeypatch):
-    """A history cache for tickers A and ^GSPC; read_db supplies a 2:1 split of A in 2016."""
+    """A history cache for A and ^GSPC with three A events (02-03 and 03-10 are 5 weeks apart); read_db has no splits."""
     d = pd.bdate_range("2014-12-01", "2015-01-06")
     pre = pd.DataFrame([{"ticker": t, "date": x, "close": 10.0, "adj_close": 9.0, "volume": 1.0} for t in ("A", h.BENCH) for x in d])
     pre.to_parquet(tmp_path / "prices_pre2015.parquet")  # 2015-01-02..06 rows must not be repeated
     pd.DataFrame({"ticker": ["A", "A"], "ex_date": pd.to_datetime(["2014-12-10", "2015-01-05"]), "amount": [0.5, 0.6]}).to_parquet(
         tmp_path / "dividends_pre2015.parquet")
-    pd.DataFrame({"ticker": ["A", "A", "B"], "filing_date": pd.to_datetime(["2014-10-20", "2014-02-01", "2013-05-01"]),
+    dates = pd.to_datetime(["2014-02-03", "2014-03-10", "2014-10-20"])
+    # report_dates has a corrected duplicate 21 days after the first release, and a ticker with no event
+    pd.DataFrame({"ticker": ["A", "A", "A", "A", "B"], "filing_date": [*dates, pd.Timestamp("2014-02-24"), pd.Timestamp("2013-05-01")],
                   "cik": 1, "accession": "x", "acceptance_raw": "", "items": "2.02"}).to_parquet(tmp_path / "report_dates.parquet")
-    pd.DataFrame({"ticker": ["A", "A"], "report_date": pd.to_datetime(["2014-02-01", "2014-10-20"]), "eps": [1.0, 2.0],
-                  "filed": pd.to_datetime(["2014-03-01", "2014-11-20"]), "sue": [1.0, -1.0], "decile": [10.0, 1.0],
-                  "decile_prev": [9.0, 2.0], "has_prices": True, "quarter": pd.to_datetime(["2014-01-01", "2014-10-01"])}).to_parquet(
-        tmp_path / "events_srw.parquet")
+    pd.DataFrame({"ticker": "A", "report_date": dates, "eps": [1.0, 2.0, 3.0],
+                  "filed": pd.to_datetime(["2014-03-01", "2014-04-20", "2014-11-20"]), "sue": [1.0, -1.0, 0.5], "decile": [10.0, 1.0, 5.0],
+                  "decile_prev": [9.0, 2.0, 6.0], "has_prices": True, "quarter": pd.to_datetime(["2014-01-01", "2014-01-01", "2014-10-01"])}
+                 ).to_parquet(tmp_path / "events_srw.parquet")
     (tmp_path / "yf").mkdir()
     pd.DataFrame({"Stock Splits": [2.0]}, index=pd.to_datetime(["2014-06-02"])).to_parquet(tmp_path / "yf" / "A.parquet")
     monkeypatch.setattr(h, "read_db", lambda *a: [])
@@ -255,30 +261,44 @@ def test_splice_prices_and_divs_only_append_rows_before_the_db_starts(tmp_path, 
     assert d.ex_date.tolist() == [T("2014-12-10"), T("2015-03-01")]
 
 
-def test_splice_earnings_appends_pre2015_dates_and_uses_xbrl_eps_in_todays_basis(tmp_path, monkeypatch):
+def test_splice_earnings_uses_srw_dates_and_xbrl_eps_with_the_db_value_as_fallback(tmp_path, monkeypatch):
     r = hist_dir(tmp_path, monkeypatch)
     monkeypatch.setattr(h, "read_db", lambda *a: [("A", T("2016-01-04").date(), 2.0)])  # 2:1 split 2016
-    e = pd.DataFrame({"ticker": ["A", "A"], "report_date": pd.to_datetime(["2014-10-21", "2015-04-20"]), "reported_eps": [9.0, 9.0]})
+    e = pd.DataFrame({"ticker": ["A", "A"], "report_date": pd.to_datetime(["2014-10-21", "2015-04-20"]), "reported_eps": [9.0, 8.0]})
     out = h.splice_earnings(e, r)
-    # 10-20 is within 3 days of 10-21 (not appended); 02-01 is new; B has no row, its date is appended
+    # SRW dates only: the 21-day duplicate (02-24) and B's lone 2.02 are not reports; 10-20 is within 3 days of 10-21
     assert sorted(zip(out.ticker, out.report_date.dt.strftime("%Y-%m-%d"))) == [
-        ("A", "2014-02-01"), ("A", "2014-10-21"), ("A", "2015-04-20"), ("B", "2013-05-01")]
+        ("A", "2014-02-03"), ("A", "2014-03-10"), ("A", "2014-10-21"), ("A", "2015-04-20")]
     assert (out.report_date[~out.report_date.isin(e.report_date)] < "2015-01-02").all()
     eps = dict(zip(out.report_date.dt.strftime("%Y-%m-%d"), out.reported_eps))
-    # filed before both splits: /4; filed before the 2016 one only: /2; Yahoo's 9.0 is gone
-    assert eps["2014-02-01"] == 0.25 and eps["2014-10-21"] == 1.0 and np.isnan(eps["2015-04-20"])
+    # XBRL where matched, in today's basis (filed before both splits: /4; before the 2016 one: /2); the DB's 8.0 stays unmatched
+    assert eps["2014-02-03"] == 0.25 and eps["2014-03-10"] == 0.5 and eps["2014-10-21"] == 1.5 and eps["2015-04-20"] == 8.0
     assert "reported_eps" not in h.splice_earnings(e.drop(columns="reported_eps"), r)
 
 
-def test_splice_events_is_srw_basis_with_paths(tmp_path, monkeypatch):
+def test_splice_events_is_srw_basis_with_capped_paths_and_the_previous_quarter_decile(tmp_path, monkeypatch):
     r = hist_dir(tmp_path, monkeypatch)
-    d = pd.bdate_range("2014-01-01", "2014-12-31")
+    d = pd.bdate_range("2014-01-01", "2015-06-30")
     rng = np.random.default_rng(1)
     px = pd.concat([pd.DataFrame({"ticker": t, "date": d, "close": c, "adj_close": c})
                     for t, c in (("A", 10 * np.exp(np.cumsum(rng.normal(0, .01, len(d))))), (h.BENCH, 1000 + np.arange(len(d))))])
-    ev = h.splice_events(ed_abnormal(px), r)
-    assert ev.surprise.tolist() == [1.0, -1.0] and ev.decile.tolist() == [10.0, 1.0] and ev.decile_prev.tolist() == [9.0, 2.0]
-    assert {"day0", "reaction", "drift_20", "drift_60", "quarter"} <= set(ev) and (ev.day0 >= ev.report_date).all()
+    ev = h.splice_events(ed_abnormal(px), r).set_index("report_date")
+    assert ev.surprise.tolist() == [1.0, -1.0, 0.5] and ev.decile.tolist() == [9.0, 2.0, 6.0] and ev.decile_q.tolist() == [10.0, 1.0, 5.0]
+    assert {"day0", "reaction", "drift_20", "drift_60", "quarter"} <= set(ev) and (ev.day0 >= ev.index).all()
+    # the 02-03 window ends at the 03-10 report (26 sessions), so its drift_60 is NaN while drift_20 survives; 03-10 and 10-20 run free
+    assert np.isnan(ev.drift_60.iloc[0]) and ev.drift_20.notna().all() and ev.drift_60.iloc[1:].notna().all()
+
+
+def test_cik_reports_refetches_a_stale_cache(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(h.edgar, "get_json", lambda c, u: calls.append(u) or {"filings": {"recent": {}}})
+    h.cik_reports(None, tmp_path, 7)
+    h.cik_reports(None, tmp_path, 7)
+    assert len(calls) == 1  # fresh cache
+    old = time.time() - (h.REFRESH_DAYS + 1) * 86400
+    os.utime(tmp_path / "sub" / "7.parquet", (old, old))
+    h.cik_reports(None, tmp_path, 7)
+    assert len(calls) == 2
 
 
 def ed_abnormal(px):

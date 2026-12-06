@@ -286,12 +286,12 @@ def main() -> int:
         import history
 
         srw = history.splice_events(px, history.root())
-        print("\n## PEAD on the SRW SUE basis (history.py events; abnormal vs ^GSPC, spread of quarterly top - bottom decile means)")
-        print("\n`decile` is within the report's own quarter; `decile_prev` uses the previous quarter's breakpoints.")
+        print("\n## PEAD on the SRW SUE basis (history.py events; abnormal vs ^GSPC, paths capped at the next report, quarterly top - bottom decile)")
+        print("\n`decile` is on the previous quarter's breakpoints, as drift.events has it (primary); `decile_q` is the own-quarter decile (reference, uses same-quarter data).")
         print("\n| sample | decile | column | spread % | t | quarters |\n|---|---|---|---|---|---|")
         for since in ("2011-01-01", "2015-01-01"):
             ev = srw[srw.report_date >= since]
-            for d in ("decile", "decile_prev"):
+            for d in ("decile", "decile_q"):
                 for c, sp_, t, q in decile_spread(ev.assign(decile=ev[d]), ["reaction", "drift_20", "drift_60"]):
                     print(f"| {since[:4]}-2026 | {d} | {c} | {_fmt(sp_ * 100)} | {_fmt(t)} | {q} |")
     failures = check(e1, e2)

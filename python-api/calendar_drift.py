@@ -184,11 +184,14 @@ def main() -> int:
     early, late = w.report_date < SPLIT, w.report_date >= SPLIT
     print("# Study A, earnings-calendar signals (abnormal vs the equal-weighted universe mean; sums of daily ARs)\n")
     print("Survivorship caveat: the universe is today's S&P 500, so long-only levels are biased upward.\n")
-    print(f"- reports with EPS: {len(cal)}; with an expected date (a report 300-430 days back): {int(cal.expected.notna().sum())}")
+    print(f"- reports with EPS: {int(cal.reported_eps.notna().sum())}; with an expected date (a report 300-430 days back): {int(cal.expected.notna().sum())}")
     print(f"- of those with prices for the whole window ({'2008-12' if args.extend else '2015'} on): {len(w)}")
     print(f"- dropped by the entry rule (report on or before entry day +1): {int((~w.kept & ~w.late).sum())}")
     print(f"- excluded from H-A1/H-A2 as late reporters (H-A3's): {int(w.late.sum())}; kept for H-A1: {int(w.kept.sum())}")
     print(f"- with a {HISTORY}-quarter EPS history (rank) among the kept: {int(w[w.kept]['rank'].notna().sum())}")
+    if args.extend:
+        k = w[w.kept & w["rank"].notna()]
+        print("- kept reports with a 20-quarter EPS history, by report year: " + ", ".join(f"{y}: {n}" for y, n in k.groupby(k.report_date.dt.year).size().items()))
     print("\n## Primary metrics (mean AR %, quarter-clustered t)\n")
     print("| hypothesis | mean % | t | n | quarters | verdict |\n|---|---|---|---|---|---|")
     for label, s, sign, cal_time in primary(w):
