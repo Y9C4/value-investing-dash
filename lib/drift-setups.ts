@@ -105,3 +105,12 @@ export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Rec
     }),
   ) as Record<TradeKind, Slot>
 }
+
+/** The Today list entry: a setup without its chain, with each kind's recommended trade; raw rows top Next's 2MB cache limit. */
+export type TodaySetup = { setup: Omit<DriftSetup, "chain" | "drift_se">; choices: Record<TradeKind, Slot> | null }
+
+export const toTodaySetup = (row: DriftSetup, curve: DriftCurvePoint[]): TodaySetup => {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { chain, drift_se, ...setup } = row
+  return { setup, choices: chooseTrades(row, curve) }
+}

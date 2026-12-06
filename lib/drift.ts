@@ -1,5 +1,7 @@
+import { unstable_cache } from "next/cache"
 import { cache } from "react"
 
+import { toTodaySetup, type TodaySetup } from "@/lib/drift-setups"
 import { mergeJournal } from "@/lib/journal-merge"
 import { serviceRows } from "@/lib/journal-service"
 import { isDataPageEnabled } from "@/lib/market-data-service"
@@ -131,6 +133,20 @@ export async function loadDriftSetups(ticker?: string, fresh?: boolean): Promise
   const filter = ticker ? `&ticker=eq.${encodeURIComponent(ticker)}` : ""
   return (await selectRows<DriftSetup>("drift_setups", `select=*&order=ticker${filter}`, cacheFor(fresh))) ?? []
 }
+
+// Throws on an empty read so unstable_cache stores nothing; fresh reads keep the 2MB bodies out of the data cache.
+const cachedToday = unstable_cache(
+  async (): Promise<TodaySetup[]> => {
+    const [all, study] = await Promise.all([loadDriftSetups(undefined, true), loadDriftStudy(true)])
+    if (!all.length || !study) throw new Error("no drift setups")
+    return all.map((row) => toTodaySetup(row, study.curve))
+  },
+  ["drift-today"],
+  { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] },
+)
+
+/** Empty when Supabase is unconfigured or unreachable; cached for REVALIDATE_SECONDS otherwise. */
+export const loadTodaySetups = () => cachedToday().catch((): TodaySetup[] => [])
 
 /** When the newest snapshot run wrote: setups older than this were not refreshed by it. Null when there are none. */
 export async function loadLatestRun(): Promise<string | null> {

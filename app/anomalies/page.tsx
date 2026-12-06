@@ -12,10 +12,10 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { ANOMALIES } from "@/lib/anomalies"
-import { loadDriftRecent, loadDriftSetups, loadDriftStudy } from "@/lib/drift"
+import { loadDriftRecent, loadDriftStudy, loadTodaySetups } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { chooseTrades, daysLabel, latestRun, legsLabel, type Slot } from "@/lib/drift-setups"
+import { daysLabel, latestRun, legsLabel, type Slot } from "@/lib/drift-setups"
 import { DEFAULTS, hasEdge } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
@@ -94,12 +94,12 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const type = ANOMALIES.find((a) => a.id === query.type)?.id
   const href = (side: boolean, k: string, t = type) => `?side=${side ? "bear" : "bull"}&kind=${k}${t ? `&type=${t}` : ""}`
 
-  const [all, study, recent] = await Promise.all([loadDriftSetups(), loadDriftStudy(), loadDriftRecent()])
-  const latest = latestRun(all)
+  const [all, study, recent] = await Promise.all([loadTodaySetups(), loadDriftStudy(), loadDriftRecent()])
+  const latest = latestRun(all.map((t) => t.setup))
   const rows = all
-    .filter((s) => (s.side === "bear") === bear)
-    .map((setup) => {
-      const slot: Slot = (study && chooseTrades(setup, study.curve)?.[kind]) || null
+    .filter((t) => (t.setup.side === "bear") === bear)
+    .map(({ setup, choices }) => {
+      const slot: Slot = choices?.[kind] || null
       return { setup, best: slot && slot !== "untradable" ? slot : undefined, untradable: slot === "untradable", stale: setup.fetched_at !== latest }
     })
     .sort((a, b) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity))

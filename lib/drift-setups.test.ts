@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { bsPrice } from "./option-lab.ts"
-import { assumptionsOf, chooseTrades, latestRun, legsLabel, toEngine } from "./drift-setups.ts"
+import { assumptionsOf, chooseTrades, latestRun, legsLabel, toEngine, toTodaySetup } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
@@ -108,4 +108,12 @@ test("chooseTrades prices with the stock's own vol ratio, and with the default w
   assert.equal(ret({ ...row, rv_ratio: null }), ret({ ...row, rv_ratio: 0.9 }))
   assert.equal(ret(row), ret({ ...row, rv_ratio: 0.9 }))
   assert.notEqual(ret({ ...row, rv_ratio: 0.8 }), ret({ ...row, rv_ratio: 0.9 }))
+})
+
+test("toTodaySetup drops the chain and drift_se and keeps the choices", () => {
+  const out = toTodaySetup({ ...row, drift_se: [0.01] }, curve)
+  assert.ok(!("chain" in out.setup) && !("drift_se" in out.setup))
+  assert.equal(out.setup.ticker, "AAA")
+  assert.deepEqual(out.choices, chooseTrades(row, curve))
+  assert.equal(toTodaySetup({ ...row, chain: null }, curve).choices, null)
 })
