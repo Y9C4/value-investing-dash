@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 import event_drift as ed
 import skew_dolt as sk
@@ -139,3 +140,41 @@ def test_alignment_is_smallest_on_the_signal_date_close():
     w = w.assign(spot=[close[(t, s)] for t, s in zip(w.ticker, w.signal)], parity_spot=lambda x: x.spot)
     a = sk.alignment(w, px)
     assert a["signal date"].iloc[0] == 0 and a["session before"].iloc[0] > 0 and a["entry"].iloc[0] > 0
+
+
+def test_dolt_returns_an_empty_frame_when_the_query_prints_nothing(monkeypatch):
+    monkeypatch.setattr(sk.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    assert sk.dolt("select 1 where false").empty
+
+
+def test_empty_month_keeps_datetime_dtypes_and_writes_atomically(tmp_path):
+    (tmp_path / "months").mkdir()
+    sk.write_month([], tmp_path / "months" / "2019-01.parquet")
+    row = {c: 1.0 for c in sk.COLUMNS} | {"ticker": "A", "signal": pd.Timestamp("2019-02-08"), "dolt_date": pd.Timestamp("2019-02-09"),
+                                         "expiry": pd.Timestamp("2019-03-08")}
+    sk.write_month([row], tmp_path / "months" / "2019-02.parquet")
+    assert not list((tmp_path / "months").glob("*.tmp"))
+    out = sk.combine(tmp_path, pd.Timestamp("2019-01-01"))
+    assert len(out) == 1 and str(out.dolt_date.dtype).startswith("datetime64") and out.dolt_date.dt.day_of_week.iloc[0] == 5
+    assert sk.combine(tmp_path, pd.Timestamp("2019-03-01")).empty  # --since filters older month files too
+
+
+def test_combine_without_month_files_says_so(tmp_path):
+    (tmp_path / "months").mkdir()
+    with pytest.raises(SystemExit, match="nothing extracted"):
+        sk.combine(tmp_path, pd.Timestamp("2019-01-01"))
+
+
+def test_forward_with_no_room_for_the_hold_raises_clearly():
+    px, w = world(weeks=1)
+    with pytest.raises(ValueError, match="no signal date"):
+        sk.forward(px, [px.date.max()])
+
+
+def test_check_flags_a_non_finite_return_and_alignment_skips_unmatched_rows():
+    px, w = world(weeks=3)
+    d = sk.build(w, px)
+    assert any("not finite" in x for x in sk.check(d.assign(ret=d.ret.where(d.index != 0, np.inf)), px))
+    w2 = w.iloc[:N].assign(spot=100.0, parity_spot=100.0)
+    extra = w2.iloc[:1].assign(ticker="ZZZ")  # no price series
+    assert len(sk.alignment(pd.concat([w2, extra]), px)) == 1

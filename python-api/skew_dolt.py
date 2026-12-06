@@ -37,7 +37,6 @@ import numpy as np
 import pandas as pd
 
 import dw
-import edgar
 import event_drift as ed
 import filing_drift as fd
 import iv_surface as iv
@@ -76,7 +75,7 @@ def dolt(query: str) -> pd.DataFrame:
                        capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or f"dolt exited {r.returncode}")
-    return pd.read_csv(io.StringIO(r.stdout))
+    return pd.read_csv(io.StringIO(r.stdout)) if r.stdout.strip() else pd.DataFrame()  # no rows: Dolt prints nothing
 
 
 def symbol_for(ticker: str, day: pd.Timestamp) -> str | None:
@@ -149,7 +148,7 @@ def extract_date(dolt_date: pd.Timestamp, signal: pd.Timestamp, spot: pd.Series)
 def load(conn) -> tuple[pd.DataFrame, pd.DataFrame]:
     """prices (universe plus the benchmark: ticker, date, close, adj_close) and the universe's splits."""
     uni = "(select ticker from raw.company_profile where in_universe)"
-    px = pd.DataFrame(dw.query(conn, f"select ticker, date, close, adj_close from raw.daily_prices where date >= '2018-12-01'"
+    px = pd.DataFrame(dw.query(conn, f"select ticker, date, close, adj_close from raw.daily_prices where date >= '2018-12-01' and adj_close > 0"
                                      f" and (ticker = '{ed.BENCH}' or ticker in {uni})"), columns=["ticker", "date", "close", "adj_close"])
     sp = pd.DataFrame(dw.query(conn, f"select ticker, date, ratio from raw.splits where ticker in {uni}"), columns=["ticker", "date", "ratio"])
     px["date"], sp["date"] = pd.to_datetime(px.date), pd.to_datetime(sp.date)
@@ -162,6 +161,25 @@ def unadjusted(px: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
     for t, s, r in zip(splits.ticker, splits.date, splits.ratio):
         px.loc[(px.ticker == t) & (px.date < s), "close"] *= r
     return px
+
+
+def write_month(rows: list[dict], f: Path) -> None:
+    """One month's parquet, written via a temp file so an interrupted run never leaves a half file that resume would skip."""
+    df = pd.DataFrame(rows, columns=COLUMNS)
+    for c in ("signal", "dolt_date", "expiry"):  # an empty month would otherwise be object dtype and break later `.dt` use
+        df[c] = pd.to_datetime(df[c]).astype("datetime64[ns]")
+    tmp = f.with_name(f.name + ".tmp")
+    df.to_parquet(tmp)
+    os.replace(tmp, f)
+
+
+def combine(root: Path, since: pd.Timestamp) -> pd.DataFrame:
+    """All month files with signal >= since (an earlier run may have written older months)."""
+    files = sorted((root / "months").glob("*.parquet"))
+    if not files:
+        raise SystemExit(f"no month files in {root / 'months'}: nothing extracted")
+    out = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    return out[out.signal >= since].reset_index(drop=True)
 
 
 def extract(since: str, force: bool) -> int:
@@ -186,9 +204,9 @@ def extract(since: str, force: bool) -> int:
         for dd, sg in zip(w.dolt_date, w.signal):
             s = spots[spots.date == sg].set_index("ticker").close.dropna()
             rows += extract_date(dd, sg, s[s > 0])
-        pd.DataFrame(rows, columns=COLUMNS).to_parquet(f)
+        write_month(rows, f)
         print(f"{month}: {len(w)} weeks, {len(rows)} rows, {time.monotonic() - start:.0f}s", file=sys.stderr)
-    out = pd.concat([pd.read_parquet(f) for f in sorted((root / "months").glob("*.parquet"))], ignore_index=True)
+    out = combine(root, pd.Timestamp(since))
     out.to_parquet(root / "weekly.parquet")
     never = sorted(set(uni) - set(out.ticker))
     print(f"{len(out)} rows, {out.signal.nunique()} weeks, {out.ticker.nunique()} of {len(uni)} universe tickers, {time.monotonic() - start:.0f}s")
@@ -225,7 +243,9 @@ def clean(w: pd.DataFrame) -> pd.DataFrame:
 def alignment(w: pd.DataFrame, px: pd.DataFrame) -> pd.DataFrame:
     """Median |parity spot / close - 1| by era against the close one session before the signal date, on it, and one after (the entry)."""
     wide = px[px.ticker != ed.BENCH].pivot(index="date", columns="ticker", values="close")
-    v, si, ci = wide.to_numpy(), wide.index.get_indexer(w.signal), wide.columns.get_indexer(w.ticker)
+    si, ci = wide.index.get_indexer(w.signal), wide.columns.get_indexer(w.ticker)
+    ok = (si >= 0) & (ci >= 0)  # a row with no close on its signal date or no price series cannot be aligned
+    w, si, ci, v = w[ok], si[ok], ci[ok], wide.to_numpy()
     era = np.where(w.dolt_date.dt.day_of_week == 5, "Saturday-dated (2019)", np.where(w.dolt_date.dt.year <= 2024, "2020-2024", "2025-2026"))
     out = {}
     for name, off in (("session before", -1), ("signal date", 0), ("entry", 1)):
@@ -246,6 +266,8 @@ def forward(px: pd.DataFrame, signals) -> pd.DataFrame:
             continue
         r = (adj.iloc[e + HOLD] / adj.iloc[e] - 1).dropna()
         out.append(pd.DataFrame({"ticker": r.index, "signal": s, "entry": pd.Timestamp(sessions[e]), "ret": r.to_numpy()}))
+    if not out:
+        raise ValueError("no signal date has HOLD sessions after it in the price history")
     f = pd.concat(out, ignore_index=True)
     return f.assign(ar=f.ret - f.groupby("signal").ret.transform("mean"))
 
@@ -283,6 +305,8 @@ def check(d: pd.DataFrame, px: pd.DataFrame) -> list[str]:
     if n := int((~d.signal.isin(sessions)).sum()):
         f.append(f"{n} signal dates are not ^GSPC sessions")
     h = d[d.entry.notna()]
+    if n := int((~np.isfinite(h.ret)).sum()):
+        f.append(f"{n} forward returns are not finite (a zero adj_close?)")
     if n := int((h.entry <= h.signal).sum()):
         f.append(f"look-ahead: {n} entries are not after the signal date")
     if n := int((h.entry <= h.dolt_date).sum()):
