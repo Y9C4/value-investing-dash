@@ -96,6 +96,32 @@ def spread(ev: pd.DataFrame, col: str) -> tuple:
     return (s.mean(), s.mean() / (s.std() / np.sqrt(len(s))) if len(s) > 1 else np.nan, int(ev.quarter.isin(s.index).sum()), len(s))
 
 
+def primary(w: pd.DataFrame) -> list[tuple]:
+    """(label, stat, sign, calendar_time) for H-A1, H-A2, H-A3, in print order."""
+    return [("H-A1 premium (> 0)", stat(w, "ret_a1"), 1, False), ("H-A2 top - bottom quintile (> 0)", spread(w, "ret_a1"), 1, True),
+            ("H-A3 late reporters (< 0)", stat(w, "ret_a3"), -1, False)]
+
+
+def ar_curve(px: pd.DataFrame, w: pd.DataFrame) -> pd.DataFrame:
+    """H-A1's average AR path by session from the expected date (-6 = entry close): cumulated per-day mean AR over the
+    on-schedule reports whose window (to report day +1) has reached that day. grp, grp_label, day, car, events."""
+    by = {t: (g.date.to_numpy(), g.ar.to_numpy()) for t, g in px.groupby("ticker")}
+    days = np.arange(-BEFORE, LATE + 2)
+    rows = []
+    for tk, g in w[w.kept].groupby("ticker"):
+        dates, ar = by[tk]
+        ne, n0 = np.searchsorted(dates, g.expected.to_numpy()), np.searchsorted(dates, g.day0.to_numpy())
+        idx = ne[:, None] + days
+        ok = (idx <= (n0 + 1)[:, None]) & (days > -BEFORE)  # day -6 is the entry close, which earns nothing
+        rows.append(np.where(ok, ar[np.minimum(idx, len(ar) - 1)], np.nan))
+    a = np.vstack(rows) if rows else np.empty((0, len(days)))
+    n = (~np.isnan(a)).sum(0)
+    mean = np.where(n > 0, np.nansum(a, 0) / np.maximum(n, 1), 0.0)
+    out = pd.DataFrame({"grp": "ha1", "grp_label": "H-A1 average abnormal return", "day": days, "car": np.cumsum(mean),
+                        "events": np.where(days == -BEFORE, len(a), n)})
+    return out[out.events >= ed.MIN_CURVE_EVENTS].reset_index(drop=True)
+
+
 def verdict(s: tuple, sign: int, calendar_time: bool = False) -> str:
     m, t, n, q = s
     if q < MIN_QUARTERS or (not calendar_time and n < MIN_N):
@@ -155,10 +181,8 @@ def main() -> int:
     print(f"- with a {HISTORY}-quarter EPS history (rank) among the kept: {int(w[w.kept]['rank'].notna().sum())}")
     print("\n## Primary metrics (mean AR %, quarter-clustered t)\n")
     print("| hypothesis | mean % | t | n | quarters | verdict |\n|---|---|---|---|---|---|")
-    a1, a3, a2 = stat(w, "ret_a1"), stat(w, "ret_a3"), spread(w, "ret_a1")
-    print(_row("H-A1 premium (> 0)", a1, 1))
-    print(_row("H-A2 top - bottom quintile (> 0)", a2, 1, True))
-    print(_row("H-A3 late reporters (< 0)", a3, -1))
+    for label, s, sign, cal_time in primary(w):
+        print(_row(label, s, sign, cal_time))
     print("\n## 2015-2020 vs 2021-2026 (descriptive: the same sign in both)\n")
     print("| hypothesis | period | mean % | t | n | quarters |\n|---|---|---|---|---|---|")
     for h, fn, col in (("H-A1", stat, "ret_a1"), ("H-A2", spread, "ret_a1"), ("H-A3", stat, "ret_a3")):

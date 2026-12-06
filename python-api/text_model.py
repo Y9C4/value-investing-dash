@@ -378,32 +378,43 @@ def figs(prim: pd.DataFrame, cal: pd.DataFrame) -> None:
     fig.savefig(out / "e5-deciles.png", dpi=150, bbox_inches="tight")
 
 
+def load_names(conn) -> list[str]:
+    return [r[0] for r in dw.query(conn, "select name from raw.company_profile where in_universe and name is not null")]
+
+
+def run(root: Path, prices, earnings, names, log=print):
+    """(ev, stop, oos, last): labelled 8-Ks, the stoplist, out-of-sample scores and the final fold's model; oos is None when nothing could be scored."""
+    filings, text = pd.read_parquet(root / "filings.parquet"), pd.read_parquet(root / "text.parquet")
+    stop = firm_stoplist(names, filings.ticker.unique(), set().union(*tonemod.load_lm()))
+    reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
+    px = ed.abnormal_returns(prices)
+    smp, stats = sample(filings, text, fd.sessions_of(px), reports)
+    log(f"sample: {stats['filings']} 8-Ks; {stats['body_only']} body-only (no EX-99 lead) excluded; "
+        f"{stats['near_earnings']} non-2.02 day-rows dropped near an earnings report; {len(smp)} firm-days kept")
+    ev = labelled(px, smp, reports)
+    if ev.empty:
+        log("no labelled filings; nothing to score")
+        return ev, stop, None, None
+    log(f"# E5 text model: {len(ev)} labelled 8-Ks ({int(ev.earn.sum())} are 2.02), {len(stop)} stoplist tokens, "
+        f"up share {ev.y.mean():.3f}, day 0 {ev.day0.min().date()} to {ev.day0.max().date()}")
+    oos, last = walk_forward(ev, YEARS, stop, log)
+    if oos is None:
+        log("no year had enough training data; nothing to score")
+    return ev, stop, oos, last
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--figures", action="store_true")
     ap.add_argument("--no-save", action="store_true", help="do not write the weights parquet")
     args = ap.parse_args()
     root = edgar.cache_dir()
-    filings, text = pd.read_parquet(root / "filings.parquet"), pd.read_parquet(root / "text.parquet")
     with dw.connect() as conn:
         conn.read_only = True
         prices, earnings, _ = ed.load(conn)
-        names = [r[0] for r in dw.query(conn, "select name from raw.company_profile where in_universe and name is not null")]
-    stop = firm_stoplist(names, filings.ticker.unique(), set().union(*tonemod.load_lm()))
-    reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
-    px = ed.abnormal_returns(prices)
-    smp, stats = sample(filings, text, fd.sessions_of(px), reports)
-    print(f"sample: {stats['filings']} 8-Ks; {stats['body_only']} body-only (no EX-99 lead) excluded; "
-          f"{stats['near_earnings']} non-2.02 day-rows dropped near an earnings report; {len(smp)} firm-days kept")
-    ev = labelled(px, smp, reports)
-    if ev.empty:
-        print("no labelled filings; nothing to score")
-        return 1
-    print(f"# E5 text model: {len(ev)} labelled 8-Ks ({int(ev.earn.sum())} are 2.02), {len(stop)} stoplist tokens, "
-          f"up share {ev.y.mean():.3f}, day 0 {ev.day0.min().date()} to {ev.day0.max().date()}")
-    oos, last = walk_forward(ev, YEARS, stop)
+        names = load_names(conn)
+    _, stop, oos, last = run(root, prices, earnings, names)
     if oos is None:
-        print("no year had enough training data; nothing to score")
         return 1
     report(oos, last[0], stop, args.figures)
     if not args.no_save:

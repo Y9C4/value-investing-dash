@@ -239,24 +239,14 @@ def fm_table(title: str, rows: list[tuple]) -> None:
         print(f"| {c} | {_fmt(b, True)} % | {_fmt(t)} | {n} | {_fmt(p, True)} % |")
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--figures", action="store_true", help=f"write PNGs to {FIGURES}")
-    args = ap.parse_args()
-    start = time.monotonic()
-    root = edgar.cache_dir()
+def run(root: Path, prices, earnings, devents) -> dict:
+    """Every number main prints, from the loaded frames and the EDGAR cache at `root`."""
     text = pd.read_parquet(root / "text.parquet")
     mapped = json.loads((root / "ciks.json").read_text()) if (root / "ciks.json").exists() else {}
-    with dw.connect() as conn:
-        conn.read_only = True
-        prices, earnings, _ = ed.load(conn)
-        devents = load_events(conn)
     px = ed.abnormal_returns(prices)
     filings = expand_ciks(edgar.load_manifest(root), px.ticker.unique(), mapped)
     sess = sessions_of(px)
     reports = {t: np.sort(g.report_date.to_numpy().astype("datetime64[ns]")) for t, g in earnings.groupby("ticker")}
-    print(f"# 8-K experiments (E4): {len(filings)} filings, {len(text)} texts, {filings.ticker.nunique()} tickers, "
-          f"{filings.accepted_et.min():%Y-%m-%d} to {filings.accepted_et.max():%Y-%m-%d}")
 
     # H6
     merged = merged_filings(filings, text, sess)
@@ -284,6 +274,7 @@ def main() -> int:
     m5 = match_releases(de, rel, sess)
     rate, frate = m5.fpos.notna().mean(), m5.fpos.notna().sum() / max(len(rel), 1)
     mm = m5[m5.fpos.notna()]
+    n5 = len(mm.dropna(subset=["drift_60", "surprise", "dtone"]))  # rows behind the primary regression, before drift_60 is demeaned
     spec = {"primary: SUE + dTONE": ["surprise", "dtone"], "robustness: + CAR[-1,+1]": ["surprise", "dtone", "reaction"],
             "robustness: dTONE from the full narrative": ["surprise", "dtone_body"]}
     fm = {k: fama_macbeth(mm, "drift_60", v) for k, v in spec.items()}
@@ -293,7 +284,28 @@ def main() -> int:
     ext = ext.assign(panel=np.where(ext.decile >= 9, "SUE high, ", "SUE low, ") + np.where((ext.dtone > 0) == (ext.decile >= 9), "tone agrees", "tone disagrees"))
     panel_order = ["SUE high, tone agrees", "SUE high, tone disagrees", "SUE low, tone agrees", "SUE low, tone disagrees"]
     panel = ed.summarize(ext, "panel", panel_order, ["drift_60"], False) if len(ext) else []
+    mm = mm.assign(panel=ext.panel)  # NaN outside the four panels; the curves still subtract the all-matched quarterly mean
+    pp = ed.attach_paths(px, mm[["ticker", "report_date", "quarter"]].assign(date=mm.report_date), reports)[["ticker", "report_date", "path_nan"]]
+    mm = mm.merge(pp, on=["ticker", "report_date"], how="left")  # paths for the curves only; the metrics above use drift.events' own columns
+    mm["path_nan"] = [p if isinstance(p, np.ndarray) else np.full(ed.PATH_LEN, np.nan) for p in mm.path_nan]
+    return dict(filings=filings, text=text, devents=devents, items=items, fil=fil, counts=counts, cuts=cuts, h6=h6, h3=h3, h3b=h3b, shocks=shocks, all_shocks=all_shocks, s3=s3, s3b=s3b, rel=rel, m5=m5, mm=mm, rate=rate, frate=frate, fm=fm, prim=prim, panel=panel, panel_order=panel_order, n5=n5)
 
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--figures", action="store_true", help=f"write PNGs to {FIGURES}")
+    args = ap.parse_args()
+    start = time.monotonic()
+    root = edgar.cache_dir()
+    with dw.connect() as conn:
+        conn.read_only = True
+        prices, earnings, _ = ed.load(conn)
+        devents = load_events(conn)
+    r = run(root, prices, earnings, devents)
+    filings, text, items, fil, counts, cuts, h6, h3, h3b, shocks, all_shocks, s3, s3b, rel, m5, mm, rate, frate, fm, prim, panel = (
+        r[k] for k in "filings text items fil counts cuts h6 h3 h3b shocks all_shocks s3 s3b rel m5 mm rate frate fm prim panel".split())
+    print(f"# 8-K experiments (E4): {len(filings)} filings, {len(text)} texts, {filings.ticker.nunique()} tickers, "
+          f"{filings.accepted_et.min():%Y-%m-%d} to {filings.accepted_et.max():%Y-%m-%d}")
     print("\n## Primary metrics (PASS needs |t| >= 3)\n\n| H | primary metric | value | t | n quarters | result |\n|---|---|---|---|---|---|")
     d, t, q = h3["drift_20"]
     print(f"| H3 | drift_20 signed by shock direction, material 8-K minus {NO_8K}, deciles 1-2 and 9-10 | {_fmt(d, True)} % | {_fmt(t)} | {q} | {_verdict(t, d > 0)} (continuation must be positive) |")

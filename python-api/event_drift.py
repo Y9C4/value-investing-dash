@@ -22,6 +22,7 @@ CUT_BIG, CUT_MIN, RAISE_MIN, RESUME_GAP = -0.5, -0.05, 0.05, 400
 MIN_RAISES, MIN_DECILE_EVENTS = 30, 100
 INIT_AFTER = pd.Timestamp("2016-01-01")
 BUCKETS = ["cut >50%", "cut 5-50%", "raise top fifth", "initiation/resumption", "other"]
+MIN_CURVE_EVENTS = 30
 HORIZONS = {"drift_5": 5, "drift_20": 20, "drift_60": 60}
 
 
@@ -159,6 +160,27 @@ def summarize(ev: pd.DataFrame, group: str, order: list, cols: list[str], vs_ave
         mean, se = np.nanmean(x[m], 0), clustered_se(x[m], q[m])
         rows.append((b, int(m.sum()), list(zip(mean, mean / se))))
     return rows
+
+
+def mean_path(ev: pd.DataFrame, group: str, order: list, labels: dict | None = None, last_day: int = PATH_LEN - 2,
+              vs_average: bool = False) -> pd.DataFrame:
+    """grp, grp_label, day, car, events: per-day mean of path_nan by group, days -1..last_day, over events still in their window.
+
+    vs_average subtracts the quarter's all-event mean path first. Days with under MIN_CURVE_EVENTS events are dropped as noise."""
+    cols = ["grp", "grp_label", "day", "car", "events"]
+    if ev.empty:
+        return pd.DataFrame(columns=cols)
+    p = np.vstack(ev.path_nan)[:, : last_day + 2]
+    if vs_average:
+        p = p - pd.DataFrame(p).groupby(ev.quarter.to_numpy()).transform("mean").to_numpy()
+    out = []
+    for b in order:
+        x = p[(ev[group] == b).to_numpy()]
+        n = (~np.isnan(x)).sum(0) if len(x) else np.zeros(p.shape[1], int)
+        d = pd.DataFrame({"grp": str(b), "grp_label": (labels or {}).get(b, str(b)), "day": np.arange(-1, last_day + 1),
+                          "car": np.nansum(x, 0) / np.maximum(n, 1), "events": n})
+        out.append(d[d.events >= MIN_CURVE_EVENTS])
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=cols)
 
 
 def decile_spread(ev: pd.DataFrame, cols: list[str]) -> list[tuple]:

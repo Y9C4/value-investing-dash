@@ -168,6 +168,16 @@ def _line(name: str, r: dict, sign: int = 1) -> None:
     print(f"| {name} | {_pct(r['diff'])} | {r['t']:.2f} | {r['n']} ({r['n_a']}/{r['n_b']}) | {r['quarters']} | {verdict(r, sign)} |")
 
 
+def build(prices, earnings, db, raw) -> tuple:
+    """(events with SURGE, drift_e and fifths; quarterly SURGE rows; benchmark sessions) from the loaded frames and the XBRL rows."""
+    qs = surge(xbrl.quarterly_revenue(raw))
+    px = ed.abnormal_returns(prices)
+    sessions = np.sort(prices[prices.ticker == ed.BENCH].date.unique())
+    reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
+    ev = ed.attach_paths(px, db.drop(columns="day0").assign(date=db.report_date), reports)
+    return add_fifths(add_entry(join_surge(ev, qs, sessions), sessions)), qs, sessions
+
+
 def main() -> int:
     start = time.monotonic()
     with dw.connect() as conn:
@@ -175,12 +185,7 @@ def main() -> int:
         prices, earnings, _ = ed.load(conn)
         db = load_events(conn)
     raw = pd.read_parquet(xbrl.cache_dir() / "xbrl.parquet")
-    qs = surge(xbrl.quarterly_revenue(raw))
-    px = ed.abnormal_returns(prices)
-    sessions = np.sort(prices[prices.ticker == ed.BENCH].date.unique())
-    reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
-    ev = ed.attach_paths(px, db.drop(columns="day0").assign(date=db.report_date), reports)
-    ev = add_fifths(add_entry(join_surge(ev, qs, sessions), sessions))
+    ev, qs, sessions = build(prices, earnings, db, raw)
 
     full = ev[ev.decile.notna() & ev.drift_60.notna()]
     print("# Study B: XBRL revenue surprise (SURGE) x PEAD (H-B1)\n")
