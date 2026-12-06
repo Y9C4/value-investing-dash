@@ -36,7 +36,7 @@ import {
 // hour-long window means a refresh you just ran is invisible until it expires —
 // there is no purge path for a refresh run by Cloud Scheduler calling the
 // service directly, with no Next in the chain to call `revalidateTag`.
-const REVALIDATE_SECONDS = process.env.NODE_ENV === "development" ? 0 : 3600
+export const REVALIDATE_SECONDS = process.env.NODE_ENV === "development" ? 0 : 3600
 
 /** Cache tag for the scored universe; see `proxyBackfill`. */
 export const VALUATIONS_CACHE_TAG = "valuations"

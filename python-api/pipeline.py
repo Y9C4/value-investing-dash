@@ -5,7 +5,7 @@ Replaces backfill.py. The stages, in dependency order:
     prices          ingest.prices          raw.daily_prices, dividends, splits
     factor_returns  ingest.factor_returns  raw.factor_returns
     fundamentals    ingest.fundamentals    raw.statement_items, shares, earnings, profiles
-    refresh         warehouse.refresh()    every derived number, then the frontier snapshot
+    refresh         warehouse.refresh()    every derived number, then drift.refresh(), then the frontier snapshot
 
 Each stage is recorded in public.job_runs, which is what the site's freshness
 strip reads. The refresh does in SQL, in a few seconds, what the old
@@ -15,9 +15,11 @@ valuations stage did in Python after a minute of bulk reads.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Callable
 
+import drift
 import dw
 import frontier
 import ingest
@@ -66,8 +68,28 @@ def fundamentals() -> dict:
 
 def _refresh_warehouse() -> dict:
     started = time.monotonic()
+    errors: list[str] = []
     with dw.connect() as conn:
         summary = dw.refresh(conn)
+
+        def isolated(key: str, label: str, run: Callable[[], dict]) -> None:
+            # A drift failure must not lose the committed warehouse refresh or the frontier.
+            try:
+                summary[key] = run()
+            except Exception as exc:  # noqa: BLE001 - recorded as a partial run
+                log.exception("%s raised", label)
+                errors.append(f"{label}: {type(exc).__name__}")
+                conn.rollback()
+
+        isolated("drift", "drift", lambda: drift.refresh(conn))
+        isolated("drift_setups", "drift setups", lambda: drift.snapshot_setups(conn))
+        isolated("drift_calibration", "drift calibration", lambda: drift.refresh_calibration(conn))
+        isolated("journal_mark", "drift journal mark", lambda: drift.journal_mark(conn))
+        site = os.environ.get("DRIFT_SITE_URL")
+        if site:
+            isolated("journal_open", "drift journal open", lambda: drift.journal_open(conn, site))
+        else:
+            summary["journal_open"] = {"skipped": "DRIFT_SITE_URL is not set"}
     stocks = summary.get("stocks") or 0
     return {
         **summary,
@@ -77,7 +99,7 @@ def _refresh_warehouse() -> dict:
         "rows_fetched": 0,
         "rows_upserted": stocks,
         "duration_seconds": round(time.monotonic() - started, 1),
-        "errors": [],
+        "errors": errors,
     }
 
 

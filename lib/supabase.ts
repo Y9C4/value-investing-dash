@@ -138,3 +138,40 @@ export async function selectRows<T>(
     return null
   }
 }
+
+const PAGE = 1000
+
+/**
+ * Every row of an ordered query, paged with `Range` until PostgREST's `Content-Range` total is reached.
+ *
+ * The server caps one response at `max_rows` (1000 here), so a plain read silently drops the rest.
+ * Null if any page fails: a partial list would look complete.
+ */
+export async function selectAllRows<T>(
+  table: string,
+  query: string,
+  next: { revalidate: number; tags?: string[] }
+): Promise<T[] | null> {
+  if (!SUPABASE_URL || !SUPABASE_KEY) return null
+
+  const all: T[] = []
+  try {
+    for (;;) {
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${query}`, {
+        headers: { ...headers(SUPABASE_KEY), "Range-Unit": "items", Range: `${all.length}-${all.length + PAGE - 1}`, Prefer: "count=exact" },
+        ...cacheOptions(next),
+      })
+      if (!response.ok) return null
+
+      const rows = (await response.json()) as T[]
+      if (!Array.isArray(rows)) return null
+      all.push(...rows)
+
+      const total = Number(response.headers.get("Content-Range")?.split("/")[1])
+      if (!Number.isFinite(total)) return null
+      if (rows.length === 0 || all.length >= total) return all
+    }
+  } catch {
+    return null
+  }
+}

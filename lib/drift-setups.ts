@@ -1,0 +1,116 @@
+import type { DriftCurvePoint, DriftSetup } from "./drift"
+import { pooledPath } from "./drift-paths.ts"
+import { bsPrice, cautiousReturn, DEFAULTS, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+
+const DEFAULT_RATE = 0.04
+
+/** The side's pooled mean CAR indexed so curve[d] is day d (0..60); a day with no events carries the previous value. */
+function curveOf(rows: DriftCurvePoint[], bull: boolean): number[] {
+  const out: number[] = []
+  let last = 0
+  for (const { day, car } of pooledPath(rows, bull ? [9, 10] : [1, 2])) {
+    if (day < 0) continue
+    while (out.length < day) out.push(last)
+    out[day] = last = car
+  }
+  return out
+}
+
+/** Volatility at which Black-Scholes reproduces the price, or null when the price is outside no-arbitrage bounds. */
+function impliedVol(type: OptType, S: number, K: number, r: number, tau: number, price: number): number | null {
+  const pvK = K * Math.exp(-r * tau)
+  const [lo, hi] = type === "C" ? [Math.max(S - pvK, 0), S] : [Math.max(pvK - S, 0), pvK]
+  if (!(tau > 0) || price <= lo + 1e-9 || price >= hi - 1e-9) return null
+  let a = 1e-3
+  let b = 5
+  for (let i = 0; i < 60; i++) {
+    const m = (a + b) / 2
+    if (bsPrice(type, S, K, r, m, tau) < price) a = m
+    else b = m
+  }
+  return (a + b) / 2
+}
+
+/** The engine's inputs for a stored setup, or null when it has no usable chain, price or drift curve. */
+export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
+  const curve = curveOf(curveRows, row.side === "bull")
+  const rate = row.rate ?? DEFAULT_RATE
+  const entry = Date.parse(row.entry_date)
+  // Yahoo's own IV disagrees with the quoted mid by about 10%, which would show up as phantom profit or loss; re-derive it from the mid.
+  const quotes = (row.chain ?? []).flatMap(([expiry, type, strike, bid, ask, , openInterest, volume]): Quote[] => {
+    const tau = (Date.parse(expiry) - entry) / 86400000 / 365
+    const iv = row.spot ? impliedVol(type, row.spot, strike, rate, tau, (bid + ask) / 2) : null
+    return iv === null ? [] : [{ expiry, type, strike, bid, ask, iv, openInterest: openInterest ?? 0, volume: volume ?? 0 }]
+  })
+  if (!row.spot || !quotes.length || curve.length < 2) return null
+  return {
+    setup: {
+      spot: row.spot,
+      rate,
+      entryDate: row.entry_date,
+      nextReport: row.next_report,
+      daysElapsed: row.days_elapsed,
+      side: row.side,
+      curve,
+      driftSe: row.drift_se,
+      beta: row.beta ?? null,
+    },
+    quotes,
+  }
+}
+
+/** The newest `fetched_at`: the setups carrying it are the latest run's, older ones were not refreshed by it. */
+export const latestRun = (setups: { fetched_at: string }[]) =>
+  setups.reduce<string | null>((max, s) => (!max || s.fetched_at > max ? s.fetched_at : max), null)
+
+/** "Buy $150 call · sell $165 call". */
+export const legsLabel = (legs: Leg[]) =>
+  legs.map((l, i) => `${l.qty > 0 ? "buy" : "sell"} $${l.strike} ${l.type === "C" ? "call" : "put"}`.replace(/^./, (c) => (i ? c : c.toUpperCase()))).join(" · ")
+
+export const daysLabel = (n: number) => `${n} day${n === 1 ? "" : "s"}`
+
+export type TradeKind = "any" | "option" | "debit" | "credit"
+const TRADE_KINDS: TradeKind[] = ["any", "option", "debit", "credit"]
+
+/** What the live list shows for a setup: its recommended trade. */
+export type Choice = {
+  structure: Structure
+  expiry: string
+  legs: Leg[]
+  best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "score" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
+  /** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
+  cautiousReturn: number | null
+}
+
+/** "untradable" when there are candidates but every one fails liquidity or carries assignment risk; null when there are none. */
+export type Slot = Choice | "untradable" | null
+
+/** Engine assumptions for a stored setup: bears hedged, the stock's vol ratio else the flat default. */
+export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: row.side === "bear", rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
+
+/** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
+export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Slot> | null {
+  const input = toEngine(row, curveRows)
+  if (!input) return null
+  const assumptions = assumptionsOf(row)
+  const { candidates } = search(input.setup, input.quotes, assumptions)
+  return Object.fromEntries(
+    TRADE_KINDS.map((kind) => {
+      const ranked = candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind)
+      const pick = pickRecommended(ranked)
+      if (!pick) return [kind, ranked.length ? "untradable" : null]
+      const { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity } = pick.best
+      const cautious = cautiousReturn(input.setup, pick, assumptions)
+      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity }, cautiousReturn: cautious }]
+    }),
+  ) as Record<TradeKind, Slot>
+}
+
+/** The Today list entry: a setup without its chain, with each kind's recommended trade; raw rows top Next's 2MB cache limit. */
+export type TodaySetup = { setup: Omit<DriftSetup, "chain" | "drift_se">; choices: Record<TradeKind, Slot> | null }
+
+export const toTodaySetup = (row: DriftSetup, curve: DriftCurvePoint[]): TodaySetup => {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { chain, drift_se, ...setup } = row
+  return { setup, choices: chooseTrades(row, curve) }
+}

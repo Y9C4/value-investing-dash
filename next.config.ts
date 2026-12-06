@@ -11,6 +11,12 @@ const nextConfig: NextConfig = {
     return [
       { source: "/about", destination: "/methodology", permanent: true },
       { source: "/stocks", destination: "/screener", permanent: false },
+      // The drift tabs became the Anomalies section; query strings pass through.
+      { source: "/drift", destination: "/anomalies/research/earnings-drift", permanent: true },
+      { source: "/drift/trades", destination: "/anomalies", permanent: true },
+      { source: "/drift/trades/:ticker", destination: "/anomalies/earnings-drift/:ticker", permanent: true },
+      { source: "/drift/journal", destination: "/anomalies/journal", permanent: true },
+      { source: "/drift/journal/:id", destination: "/anomalies/journal/:id", permanent: true },
     ];
   },
 };

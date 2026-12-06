@@ -1,5 +1,6 @@
 "use client"
 
+import { Fragment } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -7,6 +8,7 @@ import {
   RiFilter3Line,
   RiFlaskLine,
   RiInformationLine,
+  RiLineChartLine,
   RiPieChartLine,
 } from "@remixicon/react"
 
@@ -20,7 +22,14 @@ const NAV = [
   { href: "/screener", label: "Stock screener", hint: "Rank and filter the S&P 500", icon: RiFilter3Line },
   { href: "/portfolio", label: "Portfolio optimiser", hint: "Build a mix from your picks", icon: RiPieChartLine },
   { href: "/research", label: "Backtest results", hint: "How well the ranking worked", icon: RiFlaskLine },
+  { href: "/anomalies", label: "Anomalies", hint: "Trade ideas from market anomalies", icon: RiLineChartLine },
   { href: "/methodology", label: "Methodology", hint: "Models and assumptions", icon: RiInformationLine },
+]
+
+const ANOMALY_NAV = [
+  { href: "/anomalies", label: "Today", match: (p: string) => p === "/anomalies" || p.startsWith("/anomalies/earnings-drift") },
+  { href: "/anomalies/journal", label: "Journal", match: (p: string) => p.startsWith("/anomalies/journal") },
+  { href: "/anomalies/research", label: "Research", match: (p: string) => p.startsWith("/anomalies/research") },
 ]
 
 /** `/` would prefix-match every route, so it is matched exactly. */
@@ -46,14 +55,14 @@ export function AppShell({
   const pathname = usePathname()
 
   return (
-    <div className="flex min-h-full flex-col lg:flex-row">
+    <div className="flex min-h-full flex-col lg:flex-row print:block">
       <a
         href="#main-content"
         className="sr-only z-[60] bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
         Skip to content
       </a>
-      <aside className="flex shrink-0 flex-col border-b border-border bg-card lg:h-screen lg:w-60 lg:border-r lg:border-b-0 lg:bg-sidebar">
+      <aside className="flex shrink-0 flex-col print:hidden border-b border-border bg-card lg:h-screen lg:w-60 lg:border-r lg:border-b-0 lg:bg-sidebar">
         <div className="flex items-center justify-between gap-3 px-5 py-3 lg:py-5">
           <Link
             href="/"
@@ -75,24 +84,48 @@ export function AppShell({
         >
           {NAV.map(({ href, label, hint, icon: Icon }) => {
             const active = isActive(pathname, href)
+            // The sub-items carry the highlight, so the parent only darkens.
+            const expanded = active && href === "/anomalies"
             return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 transition-colors lg:gap-3 lg:px-3 lg:py-2",
-                  active
-                    ? "bg-sidebar-accent text-foreground"
-                    : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
-                )}
-              >
-                <Icon className={cn("size-4 shrink-0", active && "text-primary")} />
-                <span className="flex flex-col">
-                  <span className="text-sm font-medium whitespace-nowrap">{label}</span>
-                  <span className="hidden text-xs text-muted-foreground lg:block">{hint}</span>
-                </span>
-              </Link>
+              <Fragment key={href}>
+                <Link
+                  href={href}
+                  aria-current={active && !expanded ? "page" : undefined}
+                  className={cn(
+                    "flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1.5 transition-colors lg:gap-3 lg:px-3 lg:py-2",
+                    expanded
+                      ? "text-foreground"
+                      : active
+                        ? "bg-sidebar-accent text-foreground"
+                        : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                  )}
+                >
+                  <Icon className={cn("size-4 shrink-0", active && "text-primary")} />
+                  <span className="flex flex-col">
+                    <span className="text-sm font-medium whitespace-nowrap">{label}</span>
+                    <span className="hidden text-xs text-muted-foreground lg:block">{hint}</span>
+                  </span>
+                </Link>
+                {expanded &&
+                  ANOMALY_NAV.map((item) => {
+                    const here = item.match(pathname)
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        aria-current={here ? "page" : undefined}
+                        className={cn(
+                          "shrink-0 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap transition-colors lg:ml-6 lg:py-1.5",
+                          here
+                            ? "bg-sidebar-accent font-medium text-foreground"
+                            : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                        )}
+                      >
+                        {item.label}
+                      </Link>
+                    )
+                  })}
+              </Fragment>
             )
           })}
         </nav>
@@ -131,11 +164,11 @@ export function AppShell({
 
       {/* `relative` so absolutely positioned descendants (sr-only labels)
           are contained by main's scroll box instead of stretching the page. */}
-      <main id="main-content" tabIndex={-1} className="relative min-w-0 flex-1 outline-none lg:h-screen lg:overflow-y-auto">
+      <main id="main-content" tabIndex={-1} className="relative min-w-0 flex-1 outline-none lg:h-screen lg:overflow-y-auto print:h-auto print:overflow-visible">
         {/* Sticky against the main column's own scroll at lg and up, where the
             as-of state stays beside the numbers it describes. On a phone it
             scrolls away: a pinned strip would cover an eighth of the screen. */}
-        {contextBar && <div className="z-30 bg-card lg:sticky lg:top-0">{contextBar}</div>}
+        {contextBar && <div className="z-30 bg-card lg:sticky lg:top-0 print:hidden">{contextBar}</div>}
         {children}
       </main>
     </div>
