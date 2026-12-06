@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -221,8 +222,10 @@ def test_lead_and_exhibit_type_normalisation():
         "EX-99.1", "EX-99.1", "EX-99.1", "EX-99", "8-K", "EX-99.2"]
 
 
+LM = (frozenset({"strongly", "pleased"}), frozenset({"risks"}), frozenset())
+
+
 def test_build_text_is_incremental_and_scores_lead_and_body(tmp_path, monkeypatch):
-    monkeypatch.setattr(edgar, "LM", (frozenset({"strongly", "pleased"}), frozenset({"risks"}), frozenset()))
     rows = {}
     for acc, f in [("0000000001-24-000001", "a.htm"), ("0000000001-24-000002", "b.pdf")]:
         rows[acc] = {"ticker": "T", "cik": 1, "accession": acc, "accepted_et": pd.Timestamp("2024-05-02 16:30"),
@@ -231,14 +234,15 @@ def test_build_text_is_incremental_and_scores_lead_and_body(tmp_path, monkeypatc
         (tmp_path / f"raw/1/{acc}.html.gz").write_bytes(gzip.compress(fixture("release.htm").encode()))
     rows["0000000001-24-000003"] = {**rows["0000000001-24-000001"], "accession": "0000000001-24-000003", "status": "error: x"}
     edgar.save_manifest(tmp_path, rows)
-    df = edgar.build_text(tmp_path, workers=1)
+    df = edgar.build_text(tmp_path, workers=1, lm=LM)
     assert len(df) == 2 and set(df.exhibit_type) == {"EX-99.1"} and set(df.day0) == {pd.Timestamp("2024-05-03")}
     by = df.set_index("accession")
-    assert by.loc["0000000001-24-000002", "n_words"] == 0 and by.loc["0000000001-24-000002", "lead"] == ""
+    empty = by.loc["0000000001-24-000002"]
+    assert empty.n_words == 0 and empty.lead == "" and np.isnan([empty.tone, empty.neg_share, empty.tone_body]).all()
     a = by.loc["0000000001-24-000001"]
     assert len(a.lead.split()) == a.n_words < 400 and a.pos > 0 and "tone_body" in df.columns and "body" not in df.columns
     monkeypatch.setattr(edgar, "_text_row", lambda a: pytest.fail("re-processed a finished accession"))
-    assert len(edgar.build_text(tmp_path, workers=1)) == 2
+    assert len(edgar.build_text(tmp_path, workers=1, lm=LM)) == 2
 
 
 COVER = ("UNITED STATES SECURITIES AND EXCHANGE COMMISSION FORM 8-K CURRENT REPORT Date of Report (Date of earliest "
@@ -258,3 +262,55 @@ def test_exhibit_label_is_stripped_only_at_the_start():
     assert edgar.strip_label("Exhibit 99.1 News Release Acme") == "News Release Acme"
     assert edgar.strip_label("EXHIBIT 99 - Acme see Exhibit 99.1") == "Acme see Exhibit 99.1"
     assert edgar.strip_label("Acme Exhibit 99.1") == "Acme Exhibit 99.1"
+
+
+def test_stale_extract_version_and_legacy_body_are_redone(tmp_path):
+    acc = "0000000001-24-000001"
+    row = {"ticker": "T", "cik": 1, "accession": acc, "accepted_et": pd.Timestamp("2024-05-02 10:00"),
+           "exhibit_type": "EX-99.1", "exhibit_file": "a.htm", "status": "ok"}
+    (tmp_path / "raw/1").mkdir(parents=True)
+    (tmp_path / f"raw/1/{acc}.html.gz").write_bytes(gzip.compress(b"<p>Pleased strongly.</p>"))
+    edgar.save_manifest(tmp_path, {acc: row})
+    pd.DataFrame({"accession": [acc], "n_words": [99], "body": ["old"]}).to_parquet(tmp_path / "text.parquet")
+    df = edgar.build_text(tmp_path, workers=1, lm=LM)
+    assert list(df.n_words) == [2] and list(df.extract_version) == [edgar.EXTRACT_VERSION] and "body" not in df
+
+
+def test_table_filter_uses_digits_over_letters_and_digits():
+    income = ("<table><tr><td>Net sales</td><td>$</td><td>12,345</td><td>$</td><td>11,234</td><td>9,876</td></tr>"
+              "<tr><td>Net loss</td><td>$</td><td>(1,203)</td><td>$</td><td>(998)</td><td>(2,541)</td></tr></table>")
+    narrative = "<table><tr><td>The board approved a plan in 2024 to reduce costs.</td></tr></table>"
+    text = edgar.doc_text(f"<p>Intro.</p>{income}{narrative}".encode(), "a.htm")
+    assert "12,345" not in text and "(1,203)" not in text and "board approved" in text
+
+
+def test_table_cells_are_separated_by_a_space():
+    assert edgar.doc_text(b"<table><tr><td>Revenue</td><td>grew</td></tr></table>", "a.htm") == "Revenue grew"
+
+
+def test_bytes_decode_utf8_then_cp1252_and_an_xml_declaration_is_tolerated():
+    assert edgar.doc_text("<p>caf\u00e9 \u2014 ok</p>".encode(), "a.htm") == "caf\u00e9 \u2014 ok"
+    assert edgar.doc_text("<p>caf\u00e9 \u2019s</p>".encode("cp1252"), "a.htm") == "caf\u00e9 \u2019s"
+    xml = b'<?xml version="1.0" encoding="utf-8"?><html><body><p>Headline.</p></body></html>'
+    assert edgar.doc_text(xml, "a.htm") == "Headline."
+
+
+def test_safe_harbour_regex_variants():
+    for s in ["Forward\u2011looking statements", "forward looking statement", "Safe Harbour", "SAFE\nHARBOR", "forward\u2014looking statements"]:
+        assert edgar.SAFE_HARBOUR.search(s), s
+    page = "<p>" + "word " * 300 + "</p><p>This release has Forward\u2010Looking Statements and risks.</p>"
+    assert "risks" not in edgar.doc_text(page.encode(), "a.htm")
+
+
+def test_pick_exhibit_prefers_a_text_exhibit_and_pdf_ok_rows_are_refetched(tmp_path):
+    docs = [("8-K", "p.htm"), ("EX-99.1", "slides.PDF"), ("EX-99.2", "release.htm")]
+    assert edgar.pick_exhibit(docs, "p.htm") == ("EX-99.2", "release.htm")
+    assert edgar.pick_exhibit(docs[:2], "p.htm") == ("EX-99.1", "slides.PDF")
+    edgar.fetch(FakeClient(), ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
+    rows = {r["accession"]: r for r in edgar.load_manifest(tmp_path).to_dict("records")}
+    rows["0000320193-24-000001"]["exhibit_file"] = "old.pdf"
+    edgar.save_manifest(tmp_path, rows)
+    again = FakeClient()
+    df = edgar.fetch(again, ["AAPL"], {"AAPL": 320193}, "2015-01-01", tmp_path)
+    assert sum(u.endswith("-index.htm") for u in again.urls) == 1
+    assert df.set_index("accession").loc["0000320193-24-000001", "exhibit_file"] == "a_ex99-1.htm"

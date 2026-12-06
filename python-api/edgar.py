@@ -32,7 +32,9 @@ SAVE_EVERY = 200
 BODY_WORDS = 20_000
 TEXT_CHUNK = 5000  # docs per manifest-style save of text.parquet
 NOT_TEXT = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff")
-SAFE_HARBOUR = re.compile(r"forward[- ]looking statements|safe harbor", re.I)
+EXTRACT_VERSION = 2  # bump when text extraction changes: build_text redoes rows of another version
+SAFE_HARBOUR = re.compile(r"forward[-\u2010-\u2014\s]?looking\s+statements?|safe\s+harbou?r", re.I)
+CELLS = ("td", "th")
 BLOCKS = ("p", "div", "tr", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6")
 SUBMISSIONS = "https://data.sec.gov/submissions/"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
@@ -140,9 +142,9 @@ def parse_index(page: str) -> tuple[pd.Timestamp | None, list[tuple[str, str]]]:
 
 
 def pick_exhibit(docs, primary: str) -> tuple[str, str]:
-    for typ, name in docs:
-        if typ.startswith("EX-99"):
-            return typ, name
+    ex = [(t, n) for t, n in docs if t.startswith("EX-99")]
+    if ex:  # a readable exhibit beats an earlier PDF/image one
+        return next(((t, n) for t, n in ex if not n.lower().endswith(NOT_TEXT)), ex[0])
     return next((t for t, n in docs if n == primary), "8-K"), primary
 
 
@@ -217,7 +219,9 @@ def fetch(client: Client, tickers: list[str], ciks: dict[str, int], since: str, 
         for fl in pool.map(listed, todo):
             for f in fl:
                 pending.setdefault(f["accession"], f)
-    pending = [f for a, f in pending.items() if rows.get(a, {}).get("status") != "ok"]
+    # an ok row whose exhibit is a PDF/image is re-picked from the index page (pick_exhibit now prefers text)
+    pending = [f for a, f in pending.items() if rows.get(a, {}).get("status") != "ok"
+               or str(rows[a].get("exhibit_file")).lower().endswith(NOT_TEXT)]
     print(f"{len(pending)} filings to fetch", file=sys.stderr)
     done = 0
     pool = ThreadPoolExecutor(WORKERS)
@@ -270,8 +274,10 @@ def gaps(root: Path, tickers: list[str]) -> list[str]:
 
 def _drop_number_tables(doc):
     for t in doc.xpath("//table"):
-        chars = "".join(t.text_content().split())
-        if chars and sum(c.isdigit() for c in chars) / len(chars) > 0.5:
+        text = t.text_content()
+        digits = sum(c.isdigit() for c in text)
+        letters = sum(c.isalpha() for c in text)  # symbols and commas don't dilute the ratio
+        if digits and digits / (digits + letters) > 0.5:
             t.drop_tree()
 
 
@@ -282,21 +288,24 @@ def doc_text(raw: bytes, exhibit_file: str) -> str | None:
     name = exhibit_file.lower()
     if name.endswith(NOT_TEXT):
         return None
-    raw = re.sub(rb"(?is)\A\s*<DOCUMENT>.*?<TEXT>|</TEXT>\s*(</DOCUMENT>)?\s*\Z", b"", raw)  # SGML wrapper
-    if name.endswith(".txt"):
-        text = raw.decode("utf-8", "replace")
-    else:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", "replace")
+    text = re.sub(r"(?is)\A\ufeff?\s*<DOCUMENT>.*?<TEXT>|</TEXT>\s*(</DOCUMENT>)?\s*\Z", "", text)  # SGML wrapper
+    if not name.endswith(".txt"):
+        text = re.sub(r"\A\s*<\?xml[^>]*\?>", "", text)  # lxml rejects a str with an encoding declaration
         try:
-            doc = lxml_html.fromstring(raw)
+            doc = lxml_html.fromstring(text)
         except Exception:  # empty or unparseable document
             return ""
         # head/title and hidden iXBRL headers are metadata, not narrative
         for el in doc.xpath("//head|//script|//style|//title|//*[name()='ix:header']"
-                            "|//*[contains(translate(@style,' ',''),'display:none')]"):
+                            "|//*[contains(translate(@style,' ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'display:none')]"):
             el.drop_tree()
         _drop_number_tables(doc)
-        for el in doc.iter(*BLOCKS, "br"):
-            sep = "\n" if el.tag == "br" else "\n\n"
+        for el in doc.iter(*BLOCKS, *CELLS, "br"):
+            sep = "\n" if el.tag == "br" else " " if el.tag in CELLS else "\n\n"
             el.text = (sep if el.tag != "br" else "") + (el.text or "")
             el.tail = sep + (el.tail or "")
         text = doc.text_content()
@@ -338,9 +347,9 @@ def norm_exhibit(t: str) -> str:
 LM = None
 
 
-def _init():
+def _init(lm):
     global LM
-    LM = LM or tone.load_lm()
+    LM = lm
 
 
 def _text_row(args):
@@ -349,20 +358,28 @@ def _text_row(args):
         raw = gzip.decompress(Path(path).read_bytes())
         text = doc_text(raw, row["exhibit_file"]) or ""
         text = strip_cover(text) if row["exhibit_type"] == "8-K" else strip_label(text)
-        words = text.split()
-        head, body = " ".join(words[:400]), " ".join(words[:BODY_WORDS])
-        a, b = tone.score(head, LM), tone.score(body, LM)
-        return {**row, "n_words": len(words), "lead": head,
-                **{k: a[k] for k in ("tone", "pos", "neg", "unc", "neg_share")},
-                "tone_body": b["tone"], "neg_share_body": b["neg_share"]}
+        n = len(text.split())
+        head = lead(text)
+        a, b = tone.score(head, LM), tone.score(lead(text, BODY_WORDS), LM)
+        empty = n == 0  # no text, no tone: NaN rather than a neutral 0.0
+        nan = float("nan")
+        return {**row, "extract_version": EXTRACT_VERSION, "n_words": n, "lead": head,
+                **{k: a[k] for k in ("pos", "neg", "unc")},
+                **{k: nan if empty else a[k] for k in ("tone", "neg_share")},
+                "tone_body": nan if empty else b["tone"], "neg_share_body": nan if empty else b["neg_share"]}
     except Exception as e:  # not recorded, so the next run retries it
         print(f"text failed: {row['accession']}: {e}", file=sys.stderr)
 
 
-def build_text(root: Path, workers: int | None = None) -> pd.DataFrame:
-    """Add rows to `text.parquet` for manifest rows with status ok that it lacks (atomic write per chunk)."""
+def build_text(root: Path, workers: int | None = None, lm=None) -> pd.DataFrame:
+    """Add rows to `text.parquet` for manifest rows with status ok that it lacks or has from another
+    EXTRACT_VERSION (atomic write per chunk)."""
     out = root / "text.parquet"
-    done = pd.read_parquet(out) if out.exists() else pd.DataFrame()
+    done = pd.read_parquet(out).drop(columns="body", errors="ignore") if out.exists() else pd.DataFrame()
+    if "extract_version" in done:
+        done = done[done.extract_version == EXTRACT_VERSION]
+    else:
+        done = done.iloc[0:0]
     m = load_manifest(root)
     m = m[(m.status == "ok") & ~m.accession.isin(done.get("accession", []))]
     jobs = [(root / "raw" / str(r.cik) / f"{r.accession}.html.gz",
@@ -370,10 +387,11 @@ def build_text(root: Path, workers: int | None = None) -> pd.DataFrame:
               "exhibit_type": norm_exhibit(r.exhibit_type),
               "day0": tone.day0_date(r.accepted_et) if pd.notna(r.accepted_et) else pd.NaT})
             for r in m.itertuples()]
+    lm = lm or tone.load_lm()
     workers = workers or os.cpu_count() or 1
-    pool = ProcessPoolExecutor(workers, initializer=_init) if workers > 1 else None
+    pool = ProcessPoolExecutor(workers, initializer=_init, initargs=(lm,)) if workers > 1 else None
     if pool is None:
-        _init()
+        _init(lm)
     try:
         for i in range(0, len(jobs), TEXT_CHUNK):
             chunk = jobs[i:i + TEXT_CHUNK]
