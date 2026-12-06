@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import os
 import sys
 import threading
@@ -28,7 +29,6 @@ SUBMISSIONS = "https://data.sec.gov/submissions/"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
 # tickers whose filings sit partly under an earlier CIK (company_tickers.json only gives the current one)
 OLD_CIKS = {"XOM": [34088]}
-GAP_CUTOFF = "2016-06-30"
 COLUMNS = ["ticker", "cik", "accession", "form", "filing_date", "acceptance_raw", "accepted_et",
            "items", "exhibit_type", "exhibit_file", "fetched_at", "status"]
 
@@ -68,6 +68,7 @@ class Client:
         self.session.headers.update({"User-Agent": ua, "Accept-Encoding": "gzip, deflate"})
 
     def get(self, url) -> requests.Response:
+        paused = False  # one rate-limit pause per URL, then fail
         for attempt in range(5):
             self.limiter.wait()
             try:
@@ -77,11 +78,16 @@ class Client:
                     raise
                 time.sleep(2 ** attempt)
                 continue
-            if r.status_code in (403, 429):
+            if r.status_code == 429 or (r.status_code == 403 and "rate" in r.text.lower()):
+                if paused:
+                    r.raise_for_status()
+                paused = True
                 self.limiter.pause(PAUSE)
             elif r.status_code >= 500:
                 time.sleep(2 ** attempt)
             else:
+                if r.status_code == 403:  # not a rate limit: retrying won't help
+                    r.raise_for_status()
                 return r
         r.raise_for_status()
         return r
@@ -118,7 +124,9 @@ def parse_index(page: str) -> tuple[pd.Timestamp | None, list[tuple[str, str]]]:
     docs = []
     for tr in doc.xpath("//table[@class='tableFile']//tr[td]"):
         tds = tr.xpath("./td")
-        docs.append((tds[3].text_content().strip(), tds[2].xpath("string(.//a)").strip()))
+        name = tds[2].xpath("string(.//a)").strip()
+        if name:  # some rows (e.g. the complete submission text) have no linked file
+            docs.append((tds[3].text_content().strip(), name))
     return (pd.Timestamp(accepted[0].strip()) if accepted else None), docs
 
 
@@ -141,13 +149,19 @@ def save_manifest(root: Path, rows: dict):
     os.replace(tmp, root / "filings.parquet")  # atomic: a kill mid-write keeps the old manifest
 
 
+def get_json(client: Client, url: str) -> dict:
+    r = client.get(url)
+    r.raise_for_status()
+    return r.json()
+
+
 def list_filings(client: Client, ticker: str, cik: int, since: str) -> list[dict]:
     out = []
     for c in [cik, *OLD_CIKS.get(norm_ticker(ticker), [])]:
-        js = client.get(f"{SUBMISSIONS}CIK{c:010d}.json").json()
+        js = get_json(client, f"{SUBMISSIONS}CIK{c:010d}.json")
         rows = parse_submissions(js, since)
         for name in older_pages(js, since):
-            rows += parse_submissions(client.get(SUBMISSIONS + name).json(), since)
+            rows += parse_submissions(get_json(client, SUBMISSIONS + name), since)
         out += [{**r, "ticker": ticker, "cik": c} for r in rows]
     return out
 
@@ -160,6 +174,8 @@ def fetch_filing(client: Client, root: Path, f: dict) -> dict:
         r.raise_for_status()
         row["accepted_et"], docs = parse_index(r.text)
         row["exhibit_type"], row["exhibit_file"] = pick_exhibit(docs, f["primary"])
+        if not row["exhibit_file"]:
+            raise ValueError("no exhibit file")
         r = client.get(base + row["exhibit_file"])
         r.raise_for_status()
         path = root / "raw" / str(f["cik"]) / f"{f['accession']}.html.gz"
@@ -178,32 +194,44 @@ def fetch(client: Client, tickers: list[str], ciks: dict[str, int], since: str, 
     todo = [t for t in tickers if norm_ticker(t) in ciks]
     for t in sorted(set(tickers) - set(todo)):
         print(f"unmapped ticker: {t}", file=sys.stderr)
+    def listed(t):
+        try:
+            return list_filings(client, t, ciks[norm_ticker(t)], since)
+        except Exception as e:  # one bad ticker must not stop the run
+            print(f"listing failed: {t}: {e}", file=sys.stderr)
+            return []
+
+    (root / "ciks.json").write_text(json.dumps(ciks))  # lets `gaps` map tickers to CIKs offline
     with ThreadPoolExecutor(WORKERS) as pool:
-        lists = pool.map(lambda t: list_filings(client, t, ciks[norm_ticker(t)], since), todo)
         # shortcut: filings of tickers sharing a CIK (GOOG/GOOGL) keep the first ticker only, join on cik downstream
         pending = {}
-        for fl in lists:
+        for fl in pool.map(listed, todo):
             for f in fl:
                 pending.setdefault(f["accession"], f)
     pending = [f for a, f in pending.items() if rows.get(a, {}).get("status") != "ok"]
     print(f"{len(pending)} filings to fetch", file=sys.stderr)
     done = 0
+    pool = ThreadPoolExecutor(WORKERS)
+    futs = [pool.submit(fetch_filing, client, root, f) for f in pending]
     try:
-        with ThreadPoolExecutor(WORKERS) as pool:
-            for fut in as_completed([pool.submit(fetch_filing, client, root, f) for f in pending]):
-                row = fut.result()
-                rows[row["accession"]] = row
-                done += 1
-                if done % SAVE_EVERY == 0:
-                    save_manifest(root, rows)
-                    print(f"{done}/{len(pending)}", file=sys.stderr)
-    finally:
+        for fut in as_completed(futs):
+            row = fut.result()
+            rows[row["accession"]] = row
+            done += 1
+            if done % SAVE_EVERY == 0:
+                save_manifest(root, rows)
+                print(f"{done}/{len(pending)}", file=sys.stderr)
+    finally:  # also on Ctrl-C: drop the queue, keep what finished
+        pool.shutdown(wait=True, cancel_futures=True)
+        for fut in futs:
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                rows[fut.result()["accession"]] = fut.result()
         save_manifest(root, rows)
     return load_manifest(root)
 
 
 def company_ciks(client: Client) -> dict[str, int]:
-    js = client.get("https://www.sec.gov/files/company_tickers.json").json()
+    js = get_json(client, "https://www.sec.gov/files/company_tickers.json")
     return {norm_ticker(v["ticker"]): v["cik_str"] for v in js.values()}
 
 
@@ -217,9 +245,18 @@ def universe() -> list[str]:
 
 
 def gaps(root: Path, tickers: list[str]) -> list[str]:
-    """Tickers with no manifest rows (unmapped) or whose earliest 8-K is after GAP_CUTOFF (a likely CIK change)."""
-    first = load_manifest(root).groupby("ticker").filing_date.min()
-    return [t for t in tickers if first.get(t, "9999") > GAP_CUTOFF]
+    """Tickers with no CIK in the manifest, or whose CIKs' first 8-K comes over 18 months after the manifest's earliest (a likely CIK change)."""
+    m = load_manifest(root)
+    cutoff = (pd.Timestamp(m.filing_date.min()) + pd.DateOffset(months=18)).strftime("%Y-%m-%d")
+    first = m.groupby("cik").filing_date.min()
+    mapped = json.loads((root / "ciks.json").read_text()) if (root / "ciks.json").exists() else {}
+    own = m.groupby("ticker").cik.unique()
+
+    def ciks_of(t):
+        n = norm_ticker(t)
+        return {int(c) for c in own.get(t, [])} | set(OLD_CIKS.get(n, [])) | ({mapped[n]} if n in mapped else set())
+
+    return [t for t in tickers if min((first.get(c, "9999") for c in ciks_of(t)), default="9999") > cutoff]
 
 
 def main():

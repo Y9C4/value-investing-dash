@@ -14,3 +14,7 @@ pytest>=8
 # Model scripts (python-api/backtest/ml): the notebook's parquet export, and the models.
 pyarrow>=17
 scikit-learn>=1.5
+
+# EDGAR fetcher (python-api/edgar.py).
+requests>=2.32
+lxml>=5
