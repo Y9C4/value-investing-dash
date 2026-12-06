@@ -276,7 +276,7 @@ iv as (
 obs as (
   select iv.atm_iv, iv.iv_change, iv.date - e.day0 as days_since,
          case when not exists (
-           select 1 from raw.earnings r where r.ticker = iv.ticker and r.report_date > iv.date and r.report_date <= px.d21
+           select 1 from raw.earnings r where r.ticker = iv.ticker and r.report_date >= iv.date and r.report_date <= px.d21
          ) then px.rv end as rv
   from iv
   left join px on px.ticker = iv.ticker and px.date = iv.date and px.n = 20
