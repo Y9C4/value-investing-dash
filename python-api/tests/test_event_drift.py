@@ -76,6 +76,22 @@ def test_shocks_skip_earnings_windows_and_respect_spacing():
     assert (ev.earn_gap > 3).all() and ev.decile.isna().all()
 
 
+def test_shock_drift_stops_at_the_next_reports_day_minus_2_close():
+    px = ed.abnormal_returns(prices({"A": np.full(200, 0.001)}))
+    d = px[px.ticker == "A"].date.reset_index(drop=True)
+    ev = pd.DataFrame({"ticker": "A", "date": [d[50]], "quarter": pd.Period("2018Q1")})
+    # report on session 65: the window ends at session 63 = day +13, so drift_5 stays and drift_20/60 go
+    row = ed.attach_paths(px, ev, {"A": d.iloc[[65]].to_numpy()}).iloc[0]
+    assert row.drift_5 == row.drift_5 and np.isnan([row.drift_20, row.drift_60]).all() and row.path is None
+    # day +13 is the last that counts: a report one session later lets drift reach day +14 only, still no drift_20
+    assert np.isnan(ed.attach_paths(px, ev, {"A": d.iloc[[66]].to_numpy()}).drift_20.iloc[0])
+    # a report 22 sessions out keeps drift_20 (day +20 = session 70 = day -2 of session 72), not drift_60
+    row = ed.attach_paths(px, ev, {"A": d.iloc[[72]].to_numpy()}).iloc[0]
+    assert np.isclose(row.drift_20, 0.001 * 19) and np.isnan(row.drift_60)
+    # no later report: uncapped
+    assert ed.attach_paths(px, ev, {"A": d.iloc[[10]].to_numpy()}).path.iloc[0] is not None
+
+
 def test_path_is_62_long_from_day_minus_one_and_day_zero_is_the_next_session():
     r = 0.001 * np.arange(1, 121)
     px = ed.abnormal_returns(prices({"A": r}))

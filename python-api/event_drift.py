@@ -36,8 +36,10 @@ def abnormal_returns(prices: pd.DataFrame) -> pd.DataFrame:
     return s[["ticker", "date", "ar", "car", "n"]].reset_index(drop=True)
 
 
-def attach_paths(px: pd.DataFrame, ev: pd.DataFrame) -> pd.DataFrame:
-    """Day 0 is the first session on or after `date`; adds day0, ar0, reaction, drift_5/20/60 and path (full 62 only)."""
+def attach_paths(px: pd.DataFrame, ev: pd.DataFrame, reports: dict | None = None) -> pd.DataFrame:
+    """Day 0 is the first session on or after `date`; adds day0, ar0, reaction, drift_5/20/60 and path (full 62 only).
+
+    With `reports` (ticker -> sorted report dates) a path ends at the next report's day -2 close, as drift.events does."""
     by = {t: (g.date.to_numpy(), g.car.to_numpy(), g.ar.to_numpy()) for t, g in px.groupby("ticker")}
     out = []
     for tk, g in ev.groupby("ticker"):
@@ -51,6 +53,12 @@ def attach_paths(px: pd.DataFrame, ev: pd.DataFrame) -> pd.DataFrame:
         g, n0 = g[ok], n0[ok]
         idx = n0[:, None] + np.arange(-1, PATH_LEN - 1)
         path = np.where(idx < len(dates), car[np.minimum(idx, len(dates) - 1)] - car[n0 - 2][:, None], np.nan)
+        if reports is not None and tk in reports:
+            r = reports[tk]
+            j = np.searchsorted(r, d, side="right")
+            nn = np.searchsorted(dates, r[np.minimum(j, len(r) - 1)])  # the next report's day 0
+            last = np.where((j < len(r)) & (nn < len(dates)), nn - n0 - 2, PATH_LEN)  # no next report in the prices: uncapped
+            path[np.arange(-1, PATH_LEN - 1)[None, :] > last[:, None]] = np.nan
         extra = {"day0": dates[n0], "ar0": ar[n0], "reaction": path[:, 2]}
         extra |= {c: path[:, h + 1] - path[:, 2] for c, h in HORIZONS.items()}
         extra["path"] = [None if np.isnan(p).any() else p for p in path]
@@ -113,7 +121,7 @@ def shock_events(px: pd.DataFrame, earnings: pd.DataFrame) -> pd.DataFrame:
     """Sessions with |z| > 2.5 more than 3 sessions from a report and 10+ sessions after the previous kept shock."""
     z = px.ar / px.groupby("ticker").ar.transform(lambda s: s.rolling(VOL_WINDOW).std().shift(1))
     cand = px.assign(z=z)[z.abs() > SHOCK_Z]
-    reports = {t: g.report_date.to_numpy() for t, g in earnings.groupby("ticker")}
+    reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
     sessions = {t: g.date.to_numpy() for t, g in px[px.ticker.isin(cand.ticker.unique())].groupby("ticker")}
     kept, gaps = [], []
     for tk, g in cand.groupby("ticker"):
@@ -133,7 +141,7 @@ def shock_events(px: pd.DataFrame, earnings: pd.DataFrame) -> pd.DataFrame:
     for q, c in cuts.items():
         m = ev.quarter == q
         ev.loc[m, "decile"] = 1 + np.searchsorted(c, ev.z[m], side="right")
-    return attach_paths(px, ev.reset_index(drop=True))
+    return attach_paths(px, ev.reset_index(drop=True), reports)
 
 
 def summarize(ev: pd.DataFrame, group: str, order: list, cols: list[str], vs_average: bool) -> list[tuple]:
@@ -229,10 +237,10 @@ def main() -> int:
         ("E2 shocks", e2, "decile", list(range(1, 11)), ["ar0"] + cols),
     ):
         print(f"\n## {tag}")
-        print("\n| bucket | events | full 62-day paths |\n|---|---|---|")
+        print("\n| bucket | events | full 62-day paths | full drift_20 | full drift_60 |\n|---|---|---|---|---|")
         for b in order:
             m = ev[group] == b
-            print(f"| {b} | {int(m.sum())} | {int(ev.path[m].notna().sum())} |")
+            print(f"| {b} | {int(m.sum())} | {int(ev.path[m].notna().sum())} | {int(ev.drift_20[m].notna().sum())} | {int(ev.drift_60[m].notna().sum())} |")
         _print(f"{tag} vs ^GSPC", summarize(ev, group, order, c, False), c)
         _print(f"{tag} vs the average event in the quarter", summarize(ev, group, order, c, True), c)
     print("\n### E2 top minus bottom decile (same vs ^GSPC and vs the average event: the baseline cancels)\n")
