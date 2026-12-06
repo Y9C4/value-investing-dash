@@ -31,7 +31,7 @@ obs as (
   from iv
   join px on px.ticker = iv.ticker and px.date = iv.date and px.n = 20 and px.rv > 0
   where not exists (
-    select 1 from raw.earnings r where r.ticker = iv.ticker and r.report_date > iv.date and r.report_date <= px.d21
+    select 1 from raw.earnings r where r.ticker = iv.ticker and r.report_date >= iv.date and r.report_date <= px.d21
   )
 ),
 per as (
