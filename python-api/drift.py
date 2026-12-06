@@ -104,12 +104,16 @@ def _num(x):
     return None if x is None or pd.isna(x) else float(x)
 
 
-def _next_report(tk, last_session: date, report_date: date) -> tuple[date, bool]:
+def _next_report(tk, last_session: date, report_date: date, last_year: date | None) -> tuple[date, bool]:
+    """Yahoo's next report, else the same quarter a year on (+364 days keeps the weekday), else a quarter on."""
     try:
         dates = (tk.calendar or {}).get("Earnings Date") or []
         return min(d for d in dates if d > last_session), False
     except Exception:  # noqa: BLE001 - a missing calendar falls back to the estimate
-        return report_date + timedelta(days=91), True
+        pass
+    if last_year is not None and last_year + timedelta(days=364) > last_session:
+        return last_year + timedelta(days=364), True
+    return report_date + timedelta(days=91), True
 
 
 def _short_rate(conn: psycopg.Connection) -> float:
@@ -167,7 +171,7 @@ def _timing(tk, report_date: date) -> tuple[datetime | None, str]:
 def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
     """A drift.setups row for one candidate; any Yahoo option fetch failure raises, so a ticker is whole or absent."""
     tk = client(cand["ticker"])
-    next_report, estimated = _next_report(tk, last_session, cand["report_date"])
+    next_report, estimated = _next_report(tk, last_session, cand["report_date"], cand["last_year"])
     entry = add_sessions(last_session, 1)
     bull = cand["decile"] >= 9
     announced_at, timing = _timing(tk, cand["report_date"])
@@ -275,10 +279,14 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
     started = time.monotonic()
     cands = [
         {"ticker": t, "report_date": r, "decile": int(q), "surprise": _num(s), "days_elapsed": int(d),
-         "drift_to_date": _num(dt)}
-        for t, r, q, s, d, dt in dw.query(
-            conn, "select ticker, report_date, decile, surprise, days_elapsed, drift_to_date"
-            " from public.drift_latest where decile in (1, 2, 9, 10) and in_window order by ticker"
+         "drift_to_date": _num(dt), "last_year": ly}
+        for t, r, q, s, d, dt, ly in dw.query(
+            conn, "select ticker, report_date, decile, surprise, days_elapsed, drift_to_date,"
+            # the third report back is the same quarter a year before the next report
+            " (select q.d from (select e.report_date d from raw.earnings e"
+            "  where e.ticker = l.ticker and e.report_date < l.report_date"
+            "  order by e.report_date desc offset 2 limit 1) q where l.report_date - q.d between 250 and 300)"
+            " from public.drift_latest l where decile in (1, 2, 9, 10) and in_window order by ticker"
         )
     ]
     last_session = dw.query(conn, "select max(date) from raw.daily_prices where ticker = '^GSPC'")[0][0]

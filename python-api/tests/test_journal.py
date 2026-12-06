@@ -226,7 +226,7 @@ def test_implied_vol_recovers_a_known_black_scholes_price():
 
 
 def test_the_snapshot_writes_atm_iv_per_expiry_in_the_same_transaction():
-    _, conn, _, _ = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)])
+    _, conn, _, _ = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None)])
     day = datetime.fromtimestamp(1796000000, tz=timezone.utc).astimezone(drift.ZoneInfo("America/New_York")).date()
     days = (date(2026, 12, 24) - day).days
     assert [(r[0], r[1], r[2]) for r in conn.iv_rows] == [

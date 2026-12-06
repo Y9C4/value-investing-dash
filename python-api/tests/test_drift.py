@@ -213,12 +213,12 @@ def _snapshot(latest, client=FakeTicker, table=None):
 
 def test_only_expiries_from_a_week_after_entry_to_sixty_days_past_the_next_report_are_fetched():
     # entry is Mon 2026-12-07, so the floor is 12-14; next report 2027-02-10 puts the ceiling at 2027-04-11
-    _, _, tickers, _ = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)])
+    _, _, tickers, _ = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None)])
     assert tickers["GOOD"].fetched == ["2026-12-24", "2027-03-19"]
 
 
 def test_a_setup_keeps_calls_and_puts_near_the_money_with_a_bid_as_tuples():
-    out, conn, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 10, 0.03, 20, 0.05)])
+    out, conn, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 10, 0.03, 20, 0.05, None)])
     row = rows["GOOD"]
     chain = json.loads(row["chain"])
     # the 130 strike is outside 75%-125% of 100 and the 110 strike has no bid
@@ -235,7 +235,7 @@ def test_a_setup_keeps_calls_and_puts_near_the_money_with_a_bid_as_tuples():
 
 
 def test_a_bear_setup_also_keeps_both_types_and_drops_strikes_outside_the_band():
-    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 1, -0.03, 20, -0.05)])
+    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 1, -0.03, 20, -0.05, None)])
     chain = json.loads(rows["GOOD"]["chain"])
     assert rows["GOOD"]["side"] == "bear"
     assert [(q[1], q[2]) for q in chain if q[0] == "2026-12-24"] == [("C", 100.0), ("C", 120.0), ("P", 80.0), ("P", 100.0)]
@@ -246,10 +246,10 @@ OLD = {"fetched_at": "OLD", "row": None}
 
 def test_a_failing_ticker_keeps_its_old_row_and_the_others_are_replaced():
     cands = [
-        ("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05),
-        ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05),
-        ("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04),
-        ("NOLIST", date(2026, 11, 1), 9, 0.02, 20, 0.04),
+        ("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05, None),
+        ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05, None),
+        ("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None),
+        ("NOLIST", date(2026, 11, 1), 9, 0.02, 20, 0.04, None),
     ]
     table = {(c[0], c[1]): OLD for c in cands} | {("GONE", date(2026, 10, 1)): OLD}
     out, conn, _, rows = _snapshot(cands, table=table)
@@ -271,14 +271,14 @@ def test_one_failing_expiry_fails_the_whole_ticker():
                 raise ConnectionError("yahoo down")
             return super().option_chain(expiry)
 
-    cands = [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04), ("HALF", date(2026, 11, 1), 9, 0.02, 20, 0.04)]
+    cands = [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None), ("HALF", date(2026, 11, 1), 9, 0.02, 20, 0.04, None)]
     out, conn, _, rows = _snapshot(cands, client=Flaky, table={("HALF", date(2026, 11, 1)): OLD})
     assert set(rows) == {"GOOD"} and out["errors"] == 1
     assert conn.table[("HALF", date(2026, 11, 1))] is OLD
 
 
 def test_when_every_ticker_fails_non_candidates_go_and_candidates_keep_their_rows_then_it_raises():
-    cands = [("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05), ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05)]
+    cands = [("BAD", date(2026, 11, 2), 9, 0.03, 20, 0.05, None), ("DOWN", date(2026, 11, 2), 9, 0.03, 20, 0.05, None)]
     table = {(c[0], c[1]): OLD for c in cands} | {("GONE", date(2026, 10, 1)): OLD}
     conn = WriteConn({"from public.drift_latest": cands, "from raw.daily_prices": [(date(2026, 12, 4),)],
                       "from warehouse.market": [(0.04,)]}, table)
@@ -298,7 +298,7 @@ def test_the_calibration_is_refreshed_on_its_own_and_committed():
     ("OTHERDAY", "unknown"), ("NOTIMING", "unknown"),
 ])
 def test_report_timing_is_classified_in_new_york_time_and_never_fails_the_setup(ticker, timing):
-    _, _, _, rows = _snapshot([(ticker, date(2026, 11, 1), 9, 0.02, 20, 0.04)])
+    _, _, _, rows = _snapshot([(ticker, date(2026, 11, 1), 9, 0.02, 20, 0.04, None)])
     assert rows[ticker]["timing"] == timing and rows[ticker]["chain"] is not None
     assert (rows[ticker]["announced_at"] is None) == (timing == "unknown")
 
@@ -307,7 +307,7 @@ def test_a_ticker_without_an_earnings_dates_method_is_unknown():
     class Bare(FakeTicker):
         get_earnings_dates = None
 
-    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)], client=Bare)
+    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None)], client=Bare)
     assert rows["GOOD"]["timing"] == "unknown"
 
 
@@ -323,7 +323,7 @@ def test_a_setup_whose_next_report_leaves_no_session_to_hold_is_dropped_and_its_
         # entry is Mon 2026-12-07; a report on Tue 12-08 means exiting on Mon 12-07, the entry day itself
         calendar = {"Earnings Date": [date(2026, 12, 8)]}
 
-    cands = [("SOON", date(2026, 9, 20), 9, 0.02, 55, 0.04)]
+    cands = [("SOON", date(2026, 9, 20), 9, 0.02, 55, 0.04, None)]
     out, conn, _, rows = _snapshot(cands, client=Soon, table={(c[0], c[1]): OLD for c in cands})
     assert rows == {} and conn.table == {} and conn.iv_rows == []
     assert (out["candidates"], out["written"], out["window_closed"], out["errors"]) == (1, 0, 1, 0)
@@ -333,7 +333,7 @@ def test_a_setup_with_one_session_before_the_session_ahead_of_its_report_is_kept
     class Later(FakeTicker):
         calendar = {"Earnings Date": [date(2026, 12, 9)]}
 
-    _, _, _, rows = _snapshot([("LATER", date(2026, 9, 20), 9, 0.02, 55, 0.04)], client=Later)
+    _, _, _, rows = _snapshot([("LATER", date(2026, 9, 20), 9, 0.02, 55, 0.04, None)], client=Later)
     assert set(rows) == {"LATER"} and rows["LATER"]["next_report"] == date(2026, 12, 9)
 
 
@@ -363,7 +363,7 @@ def test_each_setup_stores_its_sides_drift_se_from_its_days_elapsed():
     events = [(True, date(2025, 1, 6), path(0.001)), (True, date(2025, 1, 13), path(0.002)),
               (True, date(2025, 1, 20), path(0.0)), (False, date(2025, 1, 6), path(-0.001))]
     conn = WriteConn({
-        "from public.drift_latest": [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04)],
+        "from public.drift_latest": [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None)],
         "from raw.daily_prices": [(date(2026, 12, 4),)],
         "from warehouse.market": [(0.04,)],
         "from drift.events": events,
@@ -374,3 +374,45 @@ def test_each_setup_stores_its_sides_drift_se_from_its_days_elapsed():
     # day 40 minus day 20 is 20 x slope: 0.02, 0.04 and 0, one event a week
     assert se[40] == pytest.approx(np.std([0.02, 0.04, 0.0], ddof=1) / np.sqrt(3))
     assert "%s::float8[]" in conn.query
+
+
+_LAST = date(2026, 12, 4)
+_REPORT = date(2026, 11, 1)
+
+
+def _ticker(*dates):
+    return SimpleNamespace(calendar={"Earnings Date": list(dates)} if dates else None)
+
+
+def test_the_yahoo_calendar_wins_over_the_estimates():
+    got = drift._next_report(_ticker(date(2027, 2, 9)), _LAST, _REPORT, date(2026, 2, 3))
+    assert got == (date(2027, 2, 9), False)
+
+
+def test_without_a_calendar_the_next_report_is_the_report_a_year_earlier_plus_364_days():
+    got = drift._next_report(_ticker(), _LAST, _REPORT, date(2026, 2, 3))
+    assert got == (date(2027, 2, 2), True)
+
+
+def test_without_a_calendar_or_a_report_a_year_earlier_the_next_report_is_91_days_on():
+    assert drift._next_report(_ticker(), _LAST, _REPORT, None) == (date(2027, 1, 31), True)
+
+
+def test_a_year_earlier_estimate_not_after_the_last_session_falls_back_to_91_days():
+    for last_year in (date(2025, 12, 4), date(2025, 12, 1)):  # +364 days is the last session, or before it
+        assert drift._next_report(_ticker(), _LAST, _REPORT, last_year) == (date(2027, 1, 31), True)
+
+
+def test_the_candidate_query_looks_up_the_third_earlier_report_in_raw_earnings():
+    conn = WriteConn({"from public.drift_latest": [], "from raw.daily_prices": [(_LAST,)], "from warehouse.market": [(0.04,)]})
+    drift.snapshot_setups(conn, ticker_client=FakeTicker)
+    q = next(q for q in conn.queries if "from public.drift_latest" in q)
+    assert "from raw.earnings" in q and "offset 2 limit 1" in q and "between 250 and 300" in q
+
+
+def test_a_candidates_year_earlier_report_sets_its_estimated_next_report():
+    class NoCalendar(FakeTicker):
+        calendar = None
+
+    _, _, _, rows = _snapshot([("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, date(2026, 2, 3))], client=NoCalendar)
+    assert (rows["GOOD"]["next_report"], rows["GOOD"]["next_report_estimated"]) == (date(2027, 2, 2), True)
