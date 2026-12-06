@@ -236,7 +236,7 @@ def test_build_text_is_incremental_and_scores_lead_and_body(tmp_path, monkeypatc
     by = df.set_index("accession")
     assert by.loc["0000000001-24-000002", "n_words"] == 0 and by.loc["0000000001-24-000002", "lead"] == ""
     a = by.loc["0000000001-24-000001"]
-    assert len(a.lead.split()) == a.n_words < 400 and a.pos > 0 and "tone_body" in df.columns
+    assert len(a.lead.split()) == a.n_words < 400 and a.pos > 0 and "tone_body" in df.columns and "body" not in df.columns
     monkeypatch.setattr(edgar, "_text_row", lambda a: pytest.fail("re-processed a finished accession"))
     assert len(edgar.build_text(tmp_path, workers=1)) == 2
 

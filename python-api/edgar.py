@@ -1,7 +1,7 @@
 """EDGAR 8-K fetcher and cache: filing list per ticker, then the EX-99 exhibit (or the primary document) of each.
 
     python edgar.py fetch [--tickers A,B] [--since 2015-01-01]
-    python edgar.py text    # text.parquet: cleaned lead/body of each cached exhibit with LM tone
+    python edgar.py text    # text.parquet: first 400 words of each cached exhibit, with LM tone of the lead and of the first 20k words
 
 Cache under EDGAR_CACHE_DIR (default data/edgar): `filings.parquet` manifest and `raw/{cik}/{accession}.html.gz`.
 """
@@ -352,7 +352,7 @@ def _text_row(args):
         words = text.split()
         head, body = " ".join(words[:400]), " ".join(words[:BODY_WORDS])
         a, b = tone.score(head, LM), tone.score(body, LM)
-        return {**row, "n_words": len(words), "lead": head, "body": body,
+        return {**row, "n_words": len(words), "lead": head,
                 **{k: a[k] for k in ("tone", "pos", "neg", "unc", "neg_share")},
                 "tone_body": b["tone"], "neg_share_body": b["neg_share"]}
     except Exception as e:  # not recorded, so the next run retries it
