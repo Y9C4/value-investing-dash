@@ -121,8 +121,8 @@ function dayOf(iso: string): number {
 }
 
 const Z90 = 1.2815515655446004
-// One-sided 95%: the cautious end of a 90% interval.
-const Z_CAUTIOUS = 1.6448536269514722
+// One-sided 97.5%: the cautious end of a 95% interval.
+const Z_CAUTIOUS = 1.959963984540054
 
 const ISO = new Map<number, string>()
 const isoOf = (day: number) => {
@@ -460,7 +460,7 @@ export function pickRecommended<C extends { best: { liquidity: number; flags: st
   return ranked.find(eligible) ?? null
 }
 
-/** Expected return with the drift at the cautious end of its 90% interval; null without a standard error. */
+/** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
 export function cautiousReturn(setup: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, assumptions: Partial<Assumptions> = {}): number | null {
   const day = setup.daysElapsed + c.best.h
   const se = setup.driftSe?.[day]
@@ -486,7 +486,7 @@ function recommend(ranked: Candidate[], setup: Setup, A: Assumptions): { recomme
   const cautious = cautiousReturn(setup, recommended, A)
   if (cautious === null) return { recommended: null, reason: `No edge yet: the drift has no confidence interval for the best tradable trade (${name(recommended)})` }
   if (!hasEdge(recommended.best.expectedReturn, cautious)) {
-    return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but ${pct(cautious)} with the drift at the cautious end of its 90% interval` }
+    return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but ${pct(cautious)} with the drift at the cautious end of its 95% interval` }
   }
   recommended.recommended = true
   const score = (c: Candidate) => (c.best.score * ANNUALISE).toFixed(2)

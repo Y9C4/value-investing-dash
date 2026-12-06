@@ -78,7 +78,7 @@ export type Choice = {
   expiry: string
   legs: Leg[]
   best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
-  /** Expected return with the drift at the cautious end of its 90% interval; null without a standard error. */
+  /** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
   cautiousReturn: number | null
 }
 

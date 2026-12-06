@@ -246,7 +246,7 @@ def clustered_se(x: np.ndarray, groups: np.ndarray) -> np.ndarray:
 def drift_se(conn: psycopg.Connection, pairs: set[tuple[str, int]]) -> dict[tuple[str, int], list[float | None]]:
     """Per (side, days_elapsed): by day 0..60, the standard error of the side's mean drift from days_elapsed to that day.
 
-    Clustered by report week, since reports in the same week share market news; None up to days_elapsed.
+    Clustered by calendar quarter, since reports in a quarter share market news; None up to days_elapsed.
     """
     if not pairs:
         return {}
@@ -257,12 +257,12 @@ def drift_se(conn: psycopg.Connection, pairs: set[tuple[str, int]]) -> dict[tupl
         mine = [(day0, path) for bull, day0, path in rows if bull == (side == "bull")]
         if not mine:
             continue
-        weeks = pd.factorize(pd.DatetimeIndex([d for d, _ in mine]).to_period("W"))[0]
+        quarters = pd.factorize(pd.DatetimeIndex([d for d, _ in mine]).to_period("Q"))[0]
         paths = np.full((len(mine), 62), np.nan)  # column d + 1 is day d
         for i, (_, path) in enumerate(mine):
             paths[i, :len(path)] = path
         for _, da in (p for p in pairs if p[0] == side):
-            se = clustered_se(paths[:, 1:] - paths[:, [da + 1]], weeks)
+            se = clustered_se(paths[:, 1:] - paths[:, [da + 1]], quarters)
             out[(side, da)] = [None if d <= da or not np.isfinite(v) else float(v) for d, v in enumerate(se)]
     return out
 

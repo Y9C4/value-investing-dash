@@ -118,7 +118,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "With an edge",
-      info: "Setups whose best trade has an average return above zero after the bid-ask cost, even with the drift at the cautious end of its 90% interval, out of those with a priced trade.",
+      info: "Setups whose best trade has an average return above zero after the bid-ask cost, even with the drift at the cautious end of its 95% interval, out of those with a priced trade.",
       value: `${edged.length} of ${priced.length}`,
     },
     {
@@ -285,7 +285,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                                     {r.expectedReturn > 0
                                       ? best.cautiousReturn === null
                                         ? "The drift has no confidence interval for this setup yet, so its trade is not recommended."
-                                        : `The best trade is expected to make ${formatSignedPct(r.expectedReturn, 1)} after costs, but ${formatSignedPct(best.cautiousReturn, 1)} with the drift at the cautious end of its 90% interval.`
+                                        : `The best trade is expected to make ${formatSignedPct(r.expectedReturn, 1)} after costs, but ${formatSignedPct(best.cautiousReturn, 1)} with the drift at the cautious end of its 95% interval.`
                                       : "The least-bad structure is still shown, but every combination of expiry, strikes and holding period is expected to lose after costs."}
                                   </Info>
                                 </span>

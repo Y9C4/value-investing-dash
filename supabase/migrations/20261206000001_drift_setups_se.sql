@@ -3,7 +3,7 @@
 alter table drift.setups add column drift_se float8[];
 
 comment on column drift.setups.drift_se is
-  'drift_se[d + 1] is the standard error of the side''s mean drift from day days_elapsed to day d (0..60), clustered by report week; null up to days_elapsed.';
+  'drift_se[d + 1] is the standard error of the side''s mean drift from day days_elapsed to day d (0..60), clustered by calendar quarter; null up to days_elapsed.';
 
 -- Replacing the view with a column appended keeps existing grants.
 create or replace view public.drift_setups

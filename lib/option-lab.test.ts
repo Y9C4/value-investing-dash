@@ -346,13 +346,13 @@ test("hasEdge needs a positive expected return and a positive cautious return", 
 const drifting = (side: "bull" | "bear", se: number) =>
   setup({ side, curve: flat.map((_, d) => (side === "bull" ? 0.002 : -0.002) * d), driftSe: flat.map(() => se) })
 
-test("the cautious return moves the drift to the exit 1.645 standard errors toward zero, for either side", () => {
+test("the cautious return moves the drift to the exit 1.96 standard errors toward zero, for either side", () => {
   const expiry = "2027-03-19"
   const call = { legs: [leg("C", 100, 1, expiry)], expiry, best: { h: 20 } }
   const put = { legs: [leg("P", 100, 1, expiry)], expiry, best: { h: 20 } }
   for (const [side, c] of [["bull", call], ["bear", put]] as const) {
     const s = drifting(side, 0.01)
-    const shifted = evaluate({ ...s, curve: s.curve.map((v, d) => (d === 21 ? v - (side === "bull" ? 1 : -1) * 1.6448536269514722 * 0.01 : v)) }, c.legs, expiry, 20)
+    const shifted = evaluate({ ...s, curve: s.curve.map((v, d) => (d === 21 ? v - (side === "bull" ? 1 : -1) * 1.959963984540054 * 0.01 : v)) }, c.legs, expiry, 20)
     assert.equal(cautiousReturn(s, c), shifted.expectedReturn)
     assert.ok(cautiousReturn(s, c)! < evaluate(s, c.legs, expiry, 20).expectedReturn)
     assert.equal(cautiousReturn(drifting(side, 0), c), evaluate(s, c.legs, expiry, 20).expectedReturn)
@@ -368,7 +368,7 @@ test("a trade with a positive expected return is not recommended when its cautio
   const noisy = search(drifting("bull", 0.1), quotes, { erp: 0 })
   const pick = pickRecommended(noisy.candidates)!
   assert.ok(pick.best.expectedReturn > 0 && noisy.recommended === null && noisy.candidates.every((c) => !c.recommended))
-  assert.match(noisy.reason, /^No edge: the best tradable trade \(.+\) is expected to make \d+\.\d% of capital at risk, but -\d+\.\d% with the drift at the cautious end of its 90% interval$/)
+  assert.match(noisy.reason, /^No edge: the best tradable trade \(.+\) is expected to make \d+\.\d% of capital at risk, but -\d+\.\d% with the drift at the cautious end of its 95% interval$/)
 
   const unknown = search(setup({ curve: drifting("bull", 0).curve }), quotes, { erp: 0 })
   assert.equal(unknown.recommended, null)

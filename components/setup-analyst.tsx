@@ -286,7 +286,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
               <PanelTitle>
                 Every strategy at its best hold
                 <Info title="Every strategy at its best hold" side="bottom">
-                  Each structure, expiry and strike choice at the holding period with the best return per unit of risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best return per unit of risk among liquid trades with no assignment risk, if it still earns above zero with the drift at the cautious end of its 90% interval.
+                  Each structure, expiry and strike choice at the holding period with the best return per unit of risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best return per unit of risk among liquid trades with no assignment risk, if it still earns above zero with the drift at the cautious end of its 95% interval.
                 </Info>
               </PanelTitle>
               <PanelMeta>{Math.min(rows.length, showAll ? rows.length : TOP)} of {rows.length} trades · per contract</PanelMeta>
@@ -562,7 +562,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
                 ? <>is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs.</>
                 : cautious === null
                   ? <>has no confidence interval on its drift yet.</>
-                  : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but {formatPct(cautious, 1)} with the drift at the cautious end of its 90% interval.</>}{" "}
+                  : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but {formatPct(cautious, 1)} with the drift at the cautious end of its 95% interval.</>}{" "}
               It is shown below so you can see why.</p>}
             {rec && edge && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
