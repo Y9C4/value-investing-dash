@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { pooledPath } from "./drift-paths.ts"
-import { bsPrice, cautiousReturn, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { bsPrice, cautiousReturn, DEFAULTS, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -85,11 +85,14 @@ export type Choice = {
 /** "untradable" when there are candidates but every one fails liquidity or carries assignment risk; null when there are none. */
 export type Slot = Choice | "untradable" | null
 
+/** Engine assumptions for a stored setup: bears hedged, the stock's vol ratio else the flat default. */
+export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: row.side === "bear", rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
+
 /** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
 export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Slot> | null {
   const input = toEngine(row, curveRows)
   if (!input) return null
-  const assumptions = { hedgeMarket: row.side === "bear" }
+  const assumptions = assumptionsOf(row)
   const { candidates } = search(input.setup, input.quotes, assumptions)
   return Object.fromEntries(
     TRADE_KINDS.map((kind) => {

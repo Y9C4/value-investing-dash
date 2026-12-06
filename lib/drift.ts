@@ -61,6 +61,8 @@ export type DriftSetup = {
   drift_se?: (number | null)[] | null
   /** The stock's beta on the S&P 500 at the snapshot; null until snapshotted or with too little history. */
   beta?: number | null
+  /** Realised over implied volatility from this stock's past reports; null until it has history. */
+  rv_ratio?: number | null
 }
 
 /** A fifth's mean return against the average reporting stock in the same quarter, `horizon` days after day +1. */

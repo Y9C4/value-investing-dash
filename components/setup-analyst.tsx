@@ -135,8 +135,8 @@ function Fact({ label, info, value, className }: { label: string; info: string; 
 const fixed = (v: number, d: number) => v.toFixed(d).replace("-", "−")
 const tone = (x: number) => (x > 0 ? "text-undervalued" : x < 0 ? "text-overvalued" : "")
 
-export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; setup: Setup; quotes: Quote[]; why: React.ReactNode }) {
-  const [rvRatio, setRvRatio] = useState(DEFAULTS.rvRatio)
+export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: { ticker: string; setup: Setup; quotes: Quote[]; estimatedRvRatio: number | null; why: React.ReactNode }) {
+  const [rvRatio, setRvRatio] = useState(estimatedRvRatio ?? DEFAULTS.rvRatio)
   const [erp, setErp] = useState(DEFAULTS.erp)
   const [hedgeMarket, setHedgeMarket] = useState(setup.side === "bear")
   const [ivShift, setIvShift] = useState(0)
@@ -217,10 +217,10 @@ export function SetupAnalyst({ ticker, setup, quotes, why }: { ticker: string; s
         <Slider
           id="rv-ratio"
           label="Realised / implied vol"
-          info={`How volatile the stock is expected to be in practice compared with what the option prices imply. The default is ${formatPct(DEFAULTS.rvRatio, 0)}. Lower makes bought options look worse.`}
+          info={`How volatile the stock is expected to be in practice compared with what the option prices imply. ${estimatedRvRatio === null ? `Default ${formatPct(DEFAULTS.rvRatio, 0)}: not enough implied-vol history yet.` : `Starts at ${formatPct(estimatedRvRatio, 0)}, estimated from past reports for this stock.`} Lower makes bought options look worse.`}
           value={rvRatio}
-          min={0.7}
-          max={1.1}
+          min={Math.min(0.7, estimatedRvRatio ?? 0.7)}
+          max={Math.max(1.1, estimatedRvRatio ?? 1.1)}
           step={0.05}
           display={formatPct(rvRatio, 0)}
           onChange={setRvRatio}

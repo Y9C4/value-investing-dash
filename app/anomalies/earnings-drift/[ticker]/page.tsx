@@ -82,7 +82,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
       </header>
 
       {input ? (
-        <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} why={why} />
+        <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} why={why} />
       ) : (
         <>
           {why}

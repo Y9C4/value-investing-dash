@@ -287,10 +287,12 @@ def test_when_every_ticker_fails_non_candidates_go_and_candidates_keep_their_row
     assert set(conn.table) == {(c[0], c[1]) for c in cands} and conn.commits == 1 and conn.iv_rows == []
 
 
-def test_the_calibration_is_refreshed_on_its_own_and_committed():
-    conn = FakeConn({"refresh materialized view concurrently drift.calibration": []})
+def test_the_calibration_and_the_vol_ratio_are_refreshed_on_their_own_and_committed():
+    conn = FakeConn({"refresh materialized view concurrently": []})
     drift.refresh_calibration(conn)
     assert conn.commits == 1
+    assert conn.queries == ["refresh materialized view concurrently drift.calibration",
+                            "refresh materialized view concurrently drift.vol_ratio"]
 
 
 @pytest.mark.parametrize("ticker, timing", [
@@ -423,3 +425,28 @@ def test_the_candidate_query_computes_beta_on_the_index_and_the_row_carries_it()
     q = next(q for q in conn.queries if "from public.drift_latest" in q)
     assert "0.67 * regr_slope" in q and "+ 0.33" in q and "'^GSPC'" in q and "limit 253" in q and ">= 120" in q
     assert rows["GOOD"]["beta"] == 1.3 and "beta" in drift.SETUP_COLUMNS
+
+
+def _ratio_snapshot(ratios):
+    conn = WriteConn({
+        "from public.drift_latest": [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None, 1.2),
+                                     ("NEW", date(2026, 11, 1), 9, 0.02, 20, 0.04, None, 1.2)],
+        "from raw.daily_prices": [(date(2026, 12, 4),)],
+        "from warehouse.market": [(0.04,)],
+        "from drift.vol_ratio": ratios,
+    })
+    drift.snapshot_setups(conn, ticker_client=FakeTicker)
+    return {r[0]: dict(zip(drift.SETUP_COLUMNS, r)) for r in conn.inserted}, conn
+
+
+def test_each_setup_stores_the_stocks_vol_ratio_from_the_view_and_null_when_it_has_no_row():
+    rows, conn = _ratio_snapshot([("GOOD", 0.82)])
+    assert rows["GOOD"]["rv_ratio"] == 0.82 and rows["NEW"]["rv_ratio"] is None
+    assert "rv_ratio" in drift.SETUP_COLUMNS
+    q = next(q for q in conn.queries if "from drift.vol_ratio" in q)
+    assert "ticker = any" in q
+
+
+def test_every_setup_has_a_null_vol_ratio_while_the_view_is_empty():
+    rows, _ = _ratio_snapshot([])
+    assert [r["rv_ratio"] for r in rows.values()] == [None, None]

@@ -46,9 +46,10 @@ def refresh(conn: psycopg.Connection) -> dict:
 
 
 def refresh_calibration(conn: psycopg.Connection) -> None:
-    """Rebuild drift.calibration alone; drift.refresh() runs before the snapshot writes today's IV history."""
+    """Rebuild drift.calibration and drift.vol_ratio; drift.refresh() runs before the snapshot writes today's IV history."""
     with conn.cursor() as cur:
         cur.execute("refresh materialized view concurrently drift.calibration")
+        cur.execute("refresh materialized view concurrently drift.vol_ratio")
     conn.commit()
 
 
@@ -201,7 +202,7 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
 SETUP_COLUMNS = (
     "ticker", "report_date", "decile", "side", "surprise", "days_elapsed", "drift_to_date", "entry_date",
     "next_report", "next_report_estimated", "spot", "spot_at", "rate", "chain", "note", "announced_at", "timing",
-    "drift_se", "beta",
+    "drift_se", "beta", "rv_ratio",
 )
 
 
@@ -309,6 +310,11 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
     closed = {(r["ticker"], r["report_date"]) for r in built if add_sessions(r["next_report"], -1) <= r["entry_date"]}
     kept = [c for c in cands if (c["ticker"], c["report_date"]) not in closed]
     written = [r for r in built if (r["ticker"], r["report_date"]) not in closed]
+    # Yesterday's refresh, so known on the day; no row means too little implied-vol history.
+    ratios = dict(dw.query(conn, "select ticker, ratio from drift.vol_ratio where ticker = any(%s)",
+                           ([c["ticker"] for c in cands],)))
+    for r in written:
+        r["rv_ratio"] = ratios.get(r["ticker"])
     se = drift_se(conn, {(r["side"], r["days_elapsed"]) for r in written})
     for r in written:
         r["drift_se"] = se.get((r["side"], r["days_elapsed"]))

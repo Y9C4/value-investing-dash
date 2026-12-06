@@ -1,5 +1,5 @@
 import { loadDriftSetups, loadDriftStudy } from "@/lib/drift"
-import { latestRun, toEngine } from "@/lib/drift-setups"
+import { assumptionsOf, latestRun, toEngine } from "@/lib/drift-setups"
 import { search } from "@/lib/option-lab"
 
 /** What the live setups page recommends, for the paper journal; the same engine and defaults as the list page. */
@@ -11,7 +11,7 @@ export async function GET() {
   const recommendations = study
     ? setups.flatMap((setup) => {
         const input = toEngine(setup, study.curve)
-        const best = input && search(input.setup, input.quotes, { hedgeMarket: setup.side === "bear" }).recommended
+        const best = input && search(input.setup, input.quotes, assumptionsOf(setup)).recommended
         if (!best) return []
         const { parts, greekParts, probProfit, p10, p50, p90 } = best.best
         return [

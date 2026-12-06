@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { bsPrice } from "./option-lab.ts"
-import { chooseTrades, latestRun, legsLabel, toEngine } from "./drift-setups.ts"
+import { assumptionsOf, chooseTrades, latestRun, legsLabel, toEngine } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
@@ -94,4 +94,18 @@ test("the row's drift standard errors reach the engine and each choice carries i
 test("the stock's beta goes to the engine, and a missing one stays null", () => {
   assert.equal(toEngine({ ...row, beta: 1.4 }, curve)!.setup.beta, 1.4)
   assert.equal(toEngine({ ...row, beta: undefined }, curve)!.setup.beta, null)
+})
+
+test("chooseTrades prices with the stock's own vol ratio, and with the default when it has none", () => {
+  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
+  const ret = (r: typeof row) => {
+    const pick = chooseTrades({ ...r, days_elapsed: 1 }, long)?.any
+    assert.ok(pick && pick !== "untradable")
+    return pick.best.expectedReturn
+  }
+  assert.equal(assumptionsOf({ ...row, rv_ratio: 0.8 }).rvRatio, 0.8)
+  assert.equal(assumptionsOf({ ...row, rv_ratio: null }).rvRatio, 0.9)
+  assert.equal(ret({ ...row, rv_ratio: null }), ret({ ...row, rv_ratio: 0.9 }))
+  assert.equal(ret(row), ret({ ...row, rv_ratio: 0.9 }))
+  assert.notEqual(ret({ ...row, rv_ratio: 0.8 }), ret({ ...row, rv_ratio: 0.9 }))
 })
