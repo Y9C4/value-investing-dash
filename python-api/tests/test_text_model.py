@@ -107,7 +107,7 @@ def test_numpy_scorer_matches_sklearn_to_1e_9():
     w = tm.weights_frame(model, stop, "test")
     got = tm.score_numpy(test.lead.tolist(), w, tm.meta(test, items))
     np.testing.assert_allclose(got, tm.proba(model, test), atol=1e-9, rtol=0)
-    assert w.model_version.iloc[0] == "test" and tm.score_numpy([""], w)[0] == pytest.approx(1 / (1 + np.exp(-w.intercept.iloc[0])))
+    assert w.model_version.iloc[0] == "test" and tm.score_numpy([""], w, meta_cols=False)[0] == pytest.approx(1 / (1 + np.exp(-w.intercept.iloc[0])))
 
 
 def test_rank_ic_is_positive_for_a_score_that_orders_drift():
@@ -116,3 +116,73 @@ def test_rank_ic_is_positive_for_a_score_that_orders_drift():
     ic, t, n = tm.rank_ic(ev, "tone", "drift_20")
     assert ic > 0.5 and t > 5 and n == 800
     assert tm.rank_ic(ev.assign(tone=-ev.tone), "tone", "drift_20")[0] < -0.5
+
+
+SESS = {"A": pd.bdate_range("2022-01-03", periods=80).to_numpy().astype("datetime64[ns]")}
+
+
+def inputs(rows):
+    """rows: (accession, accepted_et, items, exhibit_type, lead) -> (filings, text) frames for ticker A."""
+    f = pd.DataFrame([{"accession": a, "ticker": "A", "form": "8-K", "status": "ok", "accepted_et": pd.Timestamp(t), "items": i,
+                       "exhibit_type": e} for a, t, i, e, _ in rows])
+    t = pd.DataFrame([{"accession": a, "day0": pd.Timestamp(t).normalize(), "lead": l, "tone": 0.1, "exhibit_type": e}
+                      for a, t, _, e, l in rows])
+    return f, t
+
+
+def test_filings_near_an_earnings_report_are_dropped_but_2_02_stays():
+    reports = {"A": np.array([SESS["A"][11], SESS["A"][50]])}
+    at = lambda i: SESS["A"][i] + np.timedelta64(10, "h")
+    rows = [("n1", at(12), ["8.01"], "EX-99.1", "the day after a report"),
+            ("n2", at(30), ["8.01"], "EX-99.1", "far from any report"),
+            ("e1", at(50), ["2.02"], "EX-99.1", "the earnings release")]
+    smp, stats = tm.sample(*inputs(rows), SESS, reports)
+    assert list(smp.accession) == ["n2", "e1"] and list(smp.earn) == [False, True] and stats["near_earnings"] == 1
+
+
+def test_sample_keeps_ex99_leads_only_and_counts_body_only_filings():
+    day = SESS["A"][5] + np.timedelta64(10, "h")
+    smp, stats = tm.sample(*inputs([("x1", day, ["8.01"], "8-K", "body text only"),
+                                    ("x2", SESS["A"][9] + np.timedelta64(10, "h"), ["8.01"], "EX-99.1", "a release")]), SESS, {})
+    assert list(smp.accession) == ["x2"] and stats["body_only"] == 1
+
+
+def test_same_firm_same_day_filings_merge_into_one_row():
+    d = SESS["A"][20]
+    rows = [("m1", d + np.timedelta64(9, "h"), ["5.02", "9.01"], "EX-99.1", "first lead"),
+            ("m2", d + np.timedelta64(11, "h"), ["8.01"], "EX-99.1", "second lead"),
+            ("m3", d + np.timedelta64(12, "h"), ["9.01"], "8-K", "body")]
+    smp, _ = tm.sample(*inputs(rows), SESS, {})
+    assert len(smp) == 1 and smp["items"].iloc[0] == ["5.02", "8.01"] and smp.lead.iloc[0] == "first lead second lead"
+
+
+def test_tied_scores_share_a_decile_whatever_the_row_order():
+    q = pd.Period("2022Q1")
+    df = pd.DataFrame({"quarter": q, "s": [0.5] * 10 + list(np.linspace(0.6, 0.9, 10))})
+    a = tm.deciles(df, "s")
+    b = tm.deciles(df.iloc[::-1], "s").iloc[::-1]
+    assert a.equals(b) and a.iloc[:10].nunique() == 1 and a.max() == 10 and a.min() >= 1
+
+
+def test_score_numpy_demands_every_meta_column():
+    ev = corpus(300)
+    model = tm.fit_lr(tm.tfidf([]).fit(ev.lead), ["8.01"], ev, 1.0)
+    w = tm.weights_frame(model, [], "t")
+    with pytest.raises(ValueError, match="item:8.01"):
+        tm.score_numpy(["beat"], w)
+    with pytest.raises(ValueError, match="log_n8k90"):
+        tm.score_numpy(["beat"], w, pd.DataFrame({"item:8.01": [1.0]}))
+    assert 0 < tm.score_numpy(["beat"], w, meta_cols=False)[0] < 1
+
+
+def test_labelled_with_no_matching_events_is_empty():
+    ev = tm.labelled(ed.abnormal_returns(pd.DataFrame({"ticker": [ed.BENCH], "date": [pd.Timestamp("2022-01-03")], "close": 1.0, "adj_close": 1.0})),
+                     pd.DataFrame({"ticker": ["Z"], "date": [pd.Timestamp("2022-02-01")]}), {})
+    assert ev.empty
+
+
+def test_stoplist_keeps_ordinary_and_tone_words_and_skips_null_names():
+    stop = tm.firm_stoplist(["Apple Inc.", None, "Best Buy Co., Inc.", "United Financial Group", "NVIDIA Corporation", "Gap Inc"],
+                            ["AAPL", "A", "ALL"], lm_words={"gap"})
+    assert "apple" in stop and "nvidia" in stop and "aapl" in stop
+    assert not {"best", "united", "financial", "group", "corporation", "all", "gap"} & set(stop)

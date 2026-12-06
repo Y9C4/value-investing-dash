@@ -21,6 +21,8 @@ from sklearn.metrics import roc_auc_score
 import dw
 import edgar
 import event_drift as ed
+import filing_drift as fd
+import tone as tonemod
 from drift import clustered_se
 
 YEARS = range(2019, 2027)
@@ -33,10 +35,18 @@ TOKEN = r"(?u)\b[a-z][a-z]+\b"
 WEIGHTS_FILE = "text_model_weights.parquet"
 
 
-def firm_stoplist(names, tickers) -> list[str]:
-    """Lower-case name tokens and tickers: a model that learns firm identity learns nothing about news."""
-    toks = {t for n in names for t in re.findall(TOKEN, str(n).lower())}
-    return sorted(toks | {t for tk in tickers for t in re.findall(TOKEN, str(tk).lower())})
+COMMON = {"income", "capital", "energy", "first", "general", "united", "financial", "best", "buy", "target", "group", "holdings",
+          "international", "american", "national", "corporation", "company", "incorporated", "limited"}  # ordinary words in firm names
+
+
+def firm_stoplist(names, tickers, lm_words=()) -> list[str]:
+    """Distinctive firm-name tokens and tickers: a model that learns firm identity learns nothing about news.
+
+    A name token is stopped only if capitalised in the name and 4+ letters; LM tone words and COMMON words are never stopped."""
+    ok = lambda t: t not in COMMON and t not in lm_words and t not in ENGLISH_STOP_WORDS
+    toks = {t.lower() for n in names if isinstance(n, str) for t in re.findall(r"\b[A-Z][A-Za-z]{3,}\b", n)}
+    toks |= {t for tk in tickers for t in re.findall(TOKEN, str(tk).lower()) if len(t) >= 3}
+    return sorted(t for t in toks if ok(t))
 
 
 def labelled(px: pd.DataFrame, ev: pd.DataFrame, reports: dict) -> pd.DataFrame:
@@ -44,6 +54,8 @@ def labelled(px: pd.DataFrame, ev: pd.DataFrame, reports: dict) -> pd.DataFrame:
     g = px.groupby("ticker")
     px = px.assign(ar01=px.ar + g.ar.shift(-1), sigma=g.ar.transform(lambda s: s.rolling(60).std().shift(2)))
     out = ed.attach_paths(px, ev, reports)
+    if out.empty:
+        return out
     px = px[["ticker", "date", "ar01", "sigma"]].rename(columns={"date": "day0"})
     out = out.merge(px, on=["ticker", "day0"]).dropna(subset=["ar01", "sigma"])
     out["y"] = (out.ar01 > 0).astype(int)
@@ -51,20 +63,34 @@ def labelled(px: pd.DataFrame, ev: pd.DataFrame, reports: dict) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def sample(filings: pd.DataFrame, text: pd.DataFrame) -> pd.DataFrame:
-    """8-Ks with a non-empty lead and a tone; `earn` marks 2.02 filings (scored, never trained on); n8k90 = firm 8-Ks in the previous 90 days."""
-    f = filings[filings.form == "8-K"]
+def sample(filings: pd.DataFrame, text: pd.DataFrame, sess: dict, reports: dict) -> tuple[pd.DataFrame, dict]:
+    """One row per firm and day-0 session: EX-99 leads joined, items unioned (9.01 ignored), non-2.02 rows near earnings dropped.
+
+    `earn` marks 2.02 days (scored, never trained on); n8k90 = firm 8-Ks in the 90 days before the day's first filing."""
+    f = filings[(filings.form == "8-K") & (filings.status == "ok")]
     n90 = pd.Series(0, index=f.index)
     for _, g in f.groupby("ticker"):
         t = g.accepted_et.sort_values().to_numpy()
         a = g.accepted_et.to_numpy()
         n90[g.index] = np.searchsorted(t, a, side="left") - np.searchsorted(t, a - np.timedelta64(90, "D"), side="left")
-    f = f.assign(n8k90=n90)
-    m = text[["accession", "day0", "lead", "tone"]].merge(f[["accession", "ticker", "items", "n8k90"]], on="accession")
-    m = m[(m.lead.str.strip() != "") & m.tone.notna()]
-    m["earn"] = m["items"].map(lambda x: "2.02" in list(x))
-    m["date"] = m.day0.astype("datetime64[ns]")
-    return m.drop(columns="day0").reset_index(drop=True)
+    m = f.assign(n8k90=n90)[["accession", "ticker", "items", "accepted_et", "n8k90"]].merge(
+        text[["accession", "day0", "lead", "tone", "exhibit_type"]], on="accession", how="left")
+    m["day0"] = m.day0.fillna(m.accepted_et.map(tonemod.day0_date))
+    m = fd.roll(sess, m).sort_values("accepted_et", kind="stable")
+    has = m.lead.fillna("").str.strip().ne("") & m.tone.notna()
+    ex = has & m.exhibit_type.fillna("").str.startswith("EX-99")
+    stats = {"filings": len(m), "body_only": int((has & ~ex).sum())}
+    m = m.assign(lead=m.lead.where(ex), tone=m.tone.where(ex))
+    g = m.groupby(["ticker", "s0"], as_index=False).agg(
+        accession=("accession", "first"), accepted_et=("accepted_et", "min"), pos=("pos", "first"), n8k90=("n8k90", "first"),
+        items=("items", lambda s: sorted({i for it in s for i in it} - {"9.01"})),
+        lead=("lead", lambda s: " ".join(s.dropna())), tone=("tone", "mean"))
+    g = g[(g.lead != "") & g.tone.notna() & (g["items"].map(len) > 0)]
+    g["earn"] = g["items"].map(lambda x: "2.02" in x)
+    near = fd.near_earnings(sess, reports, g) & ~g.earn  # a report inside the [0,+1] window (or just before, after-close) contaminates the label
+    stats["near_earnings"] = int(near.sum())
+    g = g[~near].rename(columns={"s0": "date"})
+    return g.reset_index(drop=True), stats
 
 
 def meta(df: pd.DataFrame, items) -> pd.DataFrame:
@@ -226,8 +252,10 @@ def weights_frame(model, stop: list[str], version: str) -> pd.DataFrame:
     return w.assign(intercept=float(clf.intercept_[0]), model_version=version)
 
 
-def score_numpy(texts, weights: pd.DataFrame, meta_cols: pd.DataFrame | None = None) -> np.ndarray:
-    """p(up) from the weights table alone, reproducing the sklearn pipeline (tf-idf, l2 norm, meta columns, logistic)."""
+def score_numpy(texts, weights: pd.DataFrame, meta_cols: pd.DataFrame | bool | None = None) -> np.ndarray:
+    """p(up) from the weights table alone, reproducing the sklearn pipeline (tf-idf, l2 norm, meta columns, logistic).
+
+    meta_cols must hold every `meta` term of the weights (item:*, log_n8k90); pass False to score text only."""
     ng = weights[weights.kind == "ngram"]
     idx = {t: i for i, t in enumerate(ng.term)}
     w, idf = ng.weight.to_numpy(), ng.idf.to_numpy()
@@ -240,16 +268,18 @@ def score_numpy(texts, weights: pd.DataFrame, meta_cols: pd.DataFrame | None = N
             i = np.fromiter((idx[g] for g in c), int)
             v = (1 + np.log(np.fromiter(c.values(), float))) * idf[i]
             z[r] += (v * w[i]).sum() / np.sqrt((v**2).sum())
-    if meta_cols is not None:
+    if meta_cols is not False:
         mw = weights[weights.kind == "meta"].set_index("term").weight
-        z += sum(meta_cols[c].to_numpy(float) * mw[c] for c in mw.index if c in meta_cols)
+        if missing := [c for c in mw.index if meta_cols is None or c not in meta_cols]:
+            raise ValueError(f"meta_cols lacks {missing}; pass meta_cols=False to score text only")
+        z += sum(meta_cols[c].to_numpy(float) * mw[c] for c in mw.index)
     return 1 / (1 + np.exp(-z))
 
 
 def deciles(oos: pd.DataFrame, col: str) -> pd.Series:
-    """1..10 by `col` within each calendar quarter."""
-    r = oos.groupby("quarter")[col].rank(method="first")
-    return ((r - 1) * 10 // oos.groupby("quarter")[col].transform("count") + 1).astype(int)
+    """1..10 by `col` within each calendar quarter; ties take the average rank."""
+    r = oos.groupby("quarter")[col].rank(method="average")  # tied scores share a decile, not row order
+    return (np.floor((r - 1) * 10 / oos.groupby("quarter")[col].transform("count")) + 1).astype(int)
 
 
 def rank_ic(oos: pd.DataFrame, col: str, target: str) -> tuple[float, float, int]:
@@ -264,23 +294,24 @@ def rank_ic(oos: pd.DataFrame, col: str, target: str) -> tuple[float, float, int
 
 
 def bootstrap(oos: pd.DataFrame, models: list[str], base: str = "tone", draws: int = DRAWS, seed: int = 0) -> dict:
-    """Share of paired quarter-resampled draws where each model's AUC / drift_20 rank IC beats `base`'s."""
+    """Share of evaluated paired quarter-resampled draws where each model's AUC / drift_20 rank IC beats `base`'s."""
     d = oos[~oos.earn].dropna(subset=["drift_20"]).reset_index(drop=True)
     cols = [base] + models
     dec = {c: deciles(d, c).to_numpy(float) for c in cols}
     rk = rankdata(d.drift_20)
     groups = [g.to_numpy() for _, g in d.groupby("quarter").groups.items()]
-    rng, wins = np.random.default_rng(seed), {(m, s): 0 for m in models for s in ("auc", "ic20")}
+    rng, wins, done = np.random.default_rng(seed), {(m, s): 0 for m in models for s in ("auc", "ic20")}, 0
     for _ in range(draws):
         i = np.concatenate([groups[j] for j in rng.integers(0, len(groups), len(groups))])
         if len(set(d.y.to_numpy()[i])) < 2:
             continue
+        done += 1
         a = {c: auc(d.y.to_numpy()[i], d[c].to_numpy()[i]) for c in cols}
         ic = {c: np.corrcoef(dec[c][i], rk[i])[0, 1] for c in cols}
         for m in models:
             wins[m, "auc"] += a[m] > a[base]
             wins[m, "ic20"] += ic[m] > ic[base]
-    return {k: v / draws for k, v in wins.items()}
+    return {k: v / max(done, 1) for k, v in wins.items()}  # a draw with one label class is not evaluated
 
 
 def metrics(oos: pd.DataFrame, scores: list[str]) -> pd.DataFrame:
@@ -357,10 +388,17 @@ def main() -> int:
     with dw.connect() as conn:
         conn.read_only = True
         prices, earnings, _ = ed.load(conn)
-        names = [r[0] for r in dw.query(conn, "select name from raw.company_profile")]
-    stop = firm_stoplist(names, filings.ticker.unique())
+        names = [r[0] for r in dw.query(conn, "select name from raw.company_profile where in_universe and name is not null")]
+    stop = firm_stoplist(names, filings.ticker.unique(), set().union(*tonemod.load_lm()))
     reports = {t: np.sort(g.report_date.to_numpy()) for t, g in earnings.groupby("ticker")}
-    ev = labelled(ed.abnormal_returns(prices), sample(filings, text), reports)
+    px = ed.abnormal_returns(prices)
+    smp, stats = sample(filings, text, fd.sessions_of(px), reports)
+    print(f"sample: {stats['filings']} 8-Ks; {stats['body_only']} body-only (no EX-99 lead) excluded; "
+          f"{stats['near_earnings']} non-2.02 day-rows dropped near an earnings report; {len(smp)} firm-days kept")
+    ev = labelled(px, smp, reports)
+    if ev.empty:
+        print("no labelled filings; nothing to score")
+        return 1
     print(f"# E5 text model: {len(ev)} labelled 8-Ks ({int(ev.earn.sum())} are 2.02), {len(stop)} stoplist tokens, "
           f"up share {ev.y.mean():.3f}, day 0 {ev.day0.min().date()} to {ev.day0.max().date()}")
     oos, last = walk_forward(ev, YEARS, stop)
