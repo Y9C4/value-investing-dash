@@ -32,7 +32,7 @@ create table drift.study_curves (
 );
 
 comment on table drift.study_curves is
-  'Mean cumulative abnormal return (a fraction) by event day for each group of a study, over the events still in their window.';
+  'Mean cumulative abnormal return (a fraction) by event day for each group of a study, over the events still in their window; signed by shock direction or relative to the quarter average, as grp_label states.';
 
 create or replace view public.drift_study_results
 with (security_invoker = true) as

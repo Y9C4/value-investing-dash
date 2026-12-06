@@ -120,9 +120,9 @@ def filing_rows(r: dict) -> tuple[list, list]:
     h5 = result("H5", "Fama-MacBeth coefficient of the tone-change rank on drift_60 (two-sided)", coef, t, r["n5"], q, call(t), span,
                 f"Release matched to {r['rate']:.0%} of earnings events.")
     tc = fil.dropna(subset=["tercile"]).assign(tercile=lambda x: x.tercile.map({1: "bottom", 2: "middle", 3: "top"}))
-    curves = (curve_rows("shocks_8k", ed.mean_path(r["s3"], "group", [fd.WITH_8K, fd.NO_8K], last_day=fd.PATH_DAYS))
-              + curve_rows("items_8k", ed.mean_path(tc, "tercile", ["bottom", "middle", "top"], {"bottom": "Bottom tone tercile", "middle": "Middle tone tercile", "top": "Top tone tercile"}, vs_average=True))
-              + curve_rows("release_tone", ed.mean_path(r["mm"], "panel", r["panel_order"], vs_average=True)))
+    curves = (curve_rows("shocks_8k", ed.mean_path(r["s3"], "group", [fd.WITH_8K, fd.NO_8K], {g: f"{g}, signed by shock direction" for g in (fd.WITH_8K, fd.NO_8K)}, last_day=fd.PATH_DAYS))
+              + curve_rows("items_8k", ed.mean_path(tc, "tercile", ["bottom", "middle", "top"], {k: f"{k.capitalize()} tone tercile (vs quarter average)" for k in ("bottom", "middle", "top")}, vs_average=True))
+              + curve_rows("release_tone", ed.mean_path(r["mm"], "panel", r["panel_order"], {k: f"{k} (vs quarter average)" for k in r["panel_order"]}, vs_average=True)))
     return [h3, h6, h5], curves
 
 
@@ -219,6 +219,9 @@ def main() -> int:
     with dw.connect() as conn:
         conn.read_only = True
         results, curves = compute(conn, only)
+    if not results:
+        print("no results computed, nothing written", file=sys.stderr)
+        return 1
     for r in results:
         f = lambda x, k=1.0: "-" if x is None else f"{x * k:.2f}"
         print(f"{r['hypothesis']:9} {r['verdict']:11} value {f(r['value'])} t {f(r['t_stat'])} n {r['n']} q {r['quarters']}  {r['metric']}")

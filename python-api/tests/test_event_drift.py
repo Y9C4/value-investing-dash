@@ -123,3 +123,18 @@ def test_average_stock_subtracts_the_quarter_mean_and_check_flags_problems():
     assert ed.check(good, good) == []
     bad = good.assign(ar0=-good.ar0, earn_gap=2, day0=pd.Timestamp("2017-12-01"), path=[np.zeros(61)] * 20)
     assert len(ed.check(bad, bad)) == 6
+
+
+def test_attach_paths_keeps_the_path_columns_when_nothing_attaches():
+    px = ed.abnormal_returns(prices({"A": np.full(200, 0.001)}))
+    d = px[px.ticker == "A"].date.reset_index(drop=True)
+    full = ed.attach_paths(px, pd.DataFrame({"ticker": ["A"], "date": [d[50]], "quarter": pd.Period("2018Q1")}))
+    empty = pd.DataFrame({"ticker": pd.Series(dtype=object), "date": pd.Series(dtype="datetime64[ns]"), "quarter": pd.Series(dtype="period[Q-DEC]")})
+    unknown = pd.DataFrame({"ticker": ["Z"], "date": [d[50]], "quarter": pd.Period("2018Q1")})
+    for ev in (empty, unknown):
+        out = ed.attach_paths(px, ev)
+        new = [c for c in full.columns if c not in ev.columns]
+        assert out.empty and list(out.columns) == list(ev.columns) + new and (out[new].dtypes == full[new].dtypes).all()
+        # what filing_drift does with no matched releases
+        pp = out[["ticker", "date", "path_nan"]]
+        assert ev.iloc[:0].merge(pp, on=["ticker", "date"], how="left").path_nan.empty

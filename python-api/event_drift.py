@@ -65,7 +65,10 @@ def attach_paths(px: pd.DataFrame, ev: pd.DataFrame, reports: dict | None = None
         extra["path"] = [None if np.isnan(p).any() else p for p in path]
         extra["path_nan"] = list(path)  # the same path with NaN after the cap, for per-day means over events still in their window
         out.append(g.assign(**extra))
-    return pd.concat(out, ignore_index=True) if out else ev.iloc[:0]
+    if out:
+        return pd.concat(out, ignore_index=True)
+    cols = {"day0": px.date.dtype, **dict.fromkeys(["ar0", "reaction", *HORIZONS], "float64"), "path": object, "path_nan": object}
+    return ev.iloc[:0].assign(**{c: pd.Series(dtype=t) for c, t in cols.items()})  # no event attached: same columns as a non-empty result
 
 
 def breakpoints(src: pd.DataFrame, col: str, quarters, probs, min_n: int, lookback: int = 1) -> dict:

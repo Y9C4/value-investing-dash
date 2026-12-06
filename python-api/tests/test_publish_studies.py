@@ -1,5 +1,7 @@
 """Row building for the published study tables: verdict mapping, sort order, curve size guard, curve maths."""
 
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -78,3 +80,15 @@ def test_mean_path_groups_vs_average_and_min_events():
     assert np.isclose(v[(v.grp == "b") & (v.day == 60)].car.iloc[0], 0.1) and np.isclose(v[(v.grp == "a") & (v.day == 60)].car.iloc[0], -0.1)
     thin = ev.iloc[: n - 1]
     assert ed.mean_path(thin, "g", ["a"]).empty  # under MIN_CURVE_EVENTS: no curve
+
+
+def test_main_exits_nonzero_and_writes_nothing_when_no_results(monkeypatch, capsys):
+    class Conn:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(ps.dw, "connect", lambda: Conn())
+    monkeypatch.setattr(ps, "compute", lambda conn, only: ([], []))
+    monkeypatch.setattr(ps, "write", lambda *a: pytest.fail("wrote with no results"))
+    monkeypatch.setattr(sys, "argv", ["publish_studies"])
+    assert ps.main() == 1
+    assert "nothing written" in capsys.readouterr().err
