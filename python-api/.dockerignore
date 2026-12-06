@@ -13,3 +13,7 @@ requirements-dev.txt
 # Research code: needs psycopg and a local database, neither of which the
 # service has.
 backtest
+
+# Research caches (GBs); the service reads only sp500_tickers.json.
+data/*
+!data/sp500_tickers.json
