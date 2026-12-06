@@ -11,3 +11,7 @@ backtest
 tests
 README.md
 requirements-dev.txt
+
+# Research caches (GBs); the service reads only sp500_tickers.json.
+data/*
+!data/sp500_tickers.json
