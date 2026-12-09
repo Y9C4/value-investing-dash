@@ -467,17 +467,8 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
         )
         upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
                               ["ticker", "date"], shares)
-        # Yahoo's share history stops for some tickers; fill from SEC filings, then Yahoo's current info.
         today = date.today()
         latest = dict(conn.execute("select ticker, max(date) from raw.shares_outstanding group by ticker").fetchall())
-        stale = {t: latest.get(t) for t in universe if latest.get(t, date.min) < today - timedelta(days=STALE_SHARES_DAYS)}
-        try:
-            filled, notes = edgar.fallback_shares(stale, vendor, today)
-        except Exception as exc:  # noqa: BLE001 - the statements above must still commit
-            filled = []
-            errors.append(f"share-count fill: {type(exc).__name__}: {exc}")
-        upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
-                              ["ticker", "date"], filled)
         upserted += dw.upsert(conn, "raw.earnings",
                               ["ticker", "report_date", "eps_estimate", "reported_eps"],
                               ["ticker", "report_date"], earnings)
@@ -485,6 +476,18 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
         upserted += dw.upsert(conn, "raw.company_profile",
                               ["ticker", "name", "sector", "industry", "currency", "fetched_at"],
                               ["ticker"], profiles)
+
+    # Yahoo's share history stops for some tickers: fill from SEC filings, then Yahoo's current info. The week's
+    # statements are committed first, so the slow SEC calls cannot roll them back.
+    stale = {t: latest.get(t) for t in universe if latest.get(t, date.min) < today - timedelta(days=STALE_SHARES_DAYS)}
+    try:
+        filled, notes = edgar.fallback_shares(stale, vendor, today)
+    except Exception as exc:  # noqa: BLE001
+        filled = []
+        errors.append(f"share-count fill: {type(exc).__name__}: {exc}")
+    with dw.connect() as conn:
+        upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
+                              ["ticker", "date"], filled)
 
     return _result(
         started,
