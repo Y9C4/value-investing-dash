@@ -17,7 +17,7 @@
  * value) reports nothing rather than a zero, so coverage varies by model.
  */
 
-import { MIN_MODELS, aggregateAlphas, type Aggregate } from "@/lib/aggregate"
+import { aggregateAlphas, type Aggregate } from "@/lib/aggregate"
 import { quintile } from "@/lib/rank"
 
 export type MethodId = "fcff" | "rim" | "revenue" | "shareholderYield"
@@ -231,8 +231,7 @@ export function valueReading(stock: Valued, methods: MethodId[] = []): Aggregate
     selected.map((id) => ({
       implied: stock.signals?.impliedReturns[id] ?? null,
       required: requiredReturn(stock, id),
-    })),
-    Math.min(MIN_MODELS, selected.length)
+    }))
   )
 }
 
@@ -299,7 +298,7 @@ export const IMPLIED_BASIS =
 
 /** Shown wherever a low-confidence valuation is flagged or hidden. */
 export const LOW_CONFIDENCE_BASIS =
-  "A valuation is low confidence when fewer than 3 of the 4 models solved, when their implied returns are more than 15 percentage points apart (or wider than their middle value), or when one fell outside -20% to +50% and was capped. These cut-offs are our judgement, not taken from research."
+  "A valuation is low confidence when too few of the models that apply to the stock solved (3 of 4, or both of a bank's or insurer's two, which have no WACC), when their implied returns are more than 15 percentage points apart (or more than 5 apart and wider than their middle value), or when one fell outside -20% to +50% and was capped. These cut-offs are our judgement, not taken from research."
 
 export const BAND_LABELS: Record<ValuationBand, string> = {
   "deep-value": "Q5 · cheapest",

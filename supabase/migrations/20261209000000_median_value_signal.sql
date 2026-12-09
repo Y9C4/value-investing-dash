@@ -4,9 +4,11 @@
 --
 -- Each implied return is clipped to [-20%, +50%] before its own hurdle is
 -- subtracted; the median is taken over the models that solved. A stock is
--- low confidence when fewer than 3 models solved, when its clipped implied
--- returns span more than 15 pp or more than their median, or when any was
--- clipped. These thresholds are practitioner choices, not literature values
+-- low confidence when fewer than min(3, applicable) models solved (applicable
+-- = models with a hurdle, so a financial, which has no WACC, needs both of its
+-- two), when its clipped implied returns span more than 15 pp, or more than 5 pp
+-- and more than their median, or when any was clipped. These thresholds are
+-- practitioner choices, not literature values
 -- (research_notes/Valuation demonstrator methodology fixes/q1_aggregation.md).
 -- Mirrored by python-api/backtest/aggregate.py and lib/aggregate.ts.
 --
@@ -34,14 +36,16 @@ as $$
       percentile_cont(0.5) within group (order by c)     as median_c,
       count(*)::integer                                  as n,
       max(c) - min(c)                                    as spread,
-      coalesce(bool_or(c <> raw), false)                 as clipped
+      coalesce(bool_or(c <> raw), false)                 as clipped,
+      (select count(h) from unnest(k) as h)              as applicable
     from v
   )
   select
     alpha,
     n,
     case when n = 0 then null
-      else n < 3 or spread > 0.15 or spread > abs(median_c) or clipped
+      else n < least(3, applicable)
+        or spread > 0.15 or (spread > 0.05 and spread > abs(median_c)) or clipped
     end
   from s
 $$;

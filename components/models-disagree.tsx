@@ -17,7 +17,7 @@ import { valueReading, type MethodId, type Stock } from "@/lib/valuation"
 export function ModelsDisagree({ stock, methods = [] }: { stock: Stock; methods?: MethodId[] }) {
   const reading = valueReading(stock, methods)
   if (reading.lowConfidence !== true) return null
-  const notes = confidenceNotes(reading, methods.length || 4)
+  const notes = confidenceNotes(reading)
 
   return (
     <span className="inline-flex" onClick={(event) => event.stopPropagation()}>

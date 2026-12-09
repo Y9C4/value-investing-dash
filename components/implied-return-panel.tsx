@@ -150,8 +150,9 @@ export function ImpliedReturnPanel({ stock }: { stock: Stock }) {
               <dt className="text-xs font-semibold text-foreground">Headline</dt>
               <dd className="text-sm"><Tex block>{"\\alpha = \\operatorname{median}_i \\, (r_i - k_i)"}</Tex></dd>
               <dd className="text-xs">
-                Over the models with both r and k. Models disagree when fewer than 3 solve, their r are more
-                than 15 pp apart (or wider than their middle value), or one was capped.
+                Over the models with both r and k. Models disagree when too few of the models that apply solve (3 of 4, or both of a
+                financial&rsquo;s two), their r are more than 15 pp apart (or more than 5 pp apart and wider
+                than their middle value), or one was capped.
               </dd>
             </div>
           </dl>

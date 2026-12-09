@@ -46,7 +46,7 @@ const ASSUMPTIONS = [
 
 /** Choices with no canonical value, labelled as such. Each returns no reading rather than a guess. */
 const JUDGEMENT_CALLS = [
-  "Value is marked Models disagree when fewer than 3 models solve, when their implied returns are more than 15 percentage points apart or wider than their middle value, or when one was capped. These cut-offs are our judgement; no study sets them. Banks and insurers have no WACC, so at most two models solve for them and they are always marked.",
+  "Value is marked Models disagree when too few of the models that apply to the stock solve (3 of 4; banks and insurers have no WACC, so both of their two), when the implied returns are more than 15 percentage points apart or more than 5 apart and wider than their middle value, or when one was capped. These cut-offs are our judgement; no study sets them.",
   "Earnings surprise counts only if reported in the last 100 days.",
   "A beta needs at least 120 daily observations.",
   "Share count is the 90-day median, to smooth out data errors.",

@@ -60,7 +60,7 @@ The holdout is historical data that was set aside, not a live forward record. Th
 
 A t-stat of about 2 is the usual bar for ruling out luck. Harvey, Liu and Zhu (2016) argue for 3 once many signals have been tried. The first run, before the switch to the median, scored value + momentum 0.054 (1.92) in design and 0.033 (1.04) in the test, and value 0.032 (1.18) and 0.023 (0.61); the median was worse by about 0.004 in the test, inside the 0.01 tolerance set beforehand.
 
-![Running total of monthly rank IC for all five signals, with the unseen test shaded](public/research/evidence/6-0.png)
+![Running total of monthly rank IC for all five signals, with the unseen test shaded](public/research/evidence/7-0.png)
 
 *A line that keeps climbing means the ranking kept pointing the right way. From the [evidence notebook](python-api/notebooks/evidence.ipynb), where “holdout” is the unseen test.*
 
@@ -76,15 +76,15 @@ A t-stat of about 2 is the usual bar for ruling out luck. Harvey, Liu and Zhu (2
 - The size of the return gap is **not a forecast**. The calibration slope (1 would be perfect) was 0.21 in design and −0.84 in the test. The site ranks on the gap and never presents it as expected return.
 - Value on its own lost 0.8% a month as a raw buy-cheap, sell-expensive portfolio in the design period. Against the Fama-French factors its alpha was −4.9% a year (t = −0.91).
 
-![Average next-month return by fifth of each ranking, design period against unseen test](public/research/evidence/8-0.png)
+![Average next-month return by fifth of each ranking, design period against unseen test](public/research/evidence/9-0.png)
 
 *Solid lines are the design period and dashed lines the unseen test. Only momentum + earnings surprise comes close to rising step by step in the test.*
 
-![Running total of the top fifth minus the bottom fifth for three strategies](public/research/evidence/10-0.png)
+![Running total of the top fifth minus the bottom fifth for three strategies](public/research/evidence/11-0.png)
 
 *Summed monthly spreads in factor-adjusted return. This measures how well a signal separates stocks and is not a tradable return.*
 
-![Predicted return gap against realised return, by tenth](public/research/evidence/13-1.png)
+![Predicted return gap against realised return, by tenth](public/research/evidence/14-1.png)
 
 *Why the site shows percentiles. If the gap forecast returns, these points would sit on the dotted line.*
 
@@ -133,7 +133,7 @@ Backtest results holds the verdict, the full table, quintile returns, calibratio
 | **Revenue** | Revenue at a cash margin fading to the sector median, so temporarily cash-negative firms can be valued | WACC |
 | **Shareholder yield** | Dividends plus net buybacks, against market cap | Cost of equity |
 
-Each projects five years of cash flow fading to long-run growth, then a terminal value, and solves for the rate that equals today’s price. The **return gap** is that implied return minus the required return, taken as the median over the models that work for the company, each implied return capped at −20% to +50% first. A valuation is marked **Models disagree** (low confidence) when fewer than 3 models solve, their implied returns are more than 15 percentage points apart (or wider than their median), or one was capped. The screener hides those by default; the cut-offs are our judgement, not research findings.
+Each projects five years of cash flow fading to long-run growth, then a terminal value, and solves for the rate that equals today’s price. The **return gap** is that implied return minus the required return, taken as the median over the models that work for the company, each implied return capped at −20% to +50% first. A valuation is marked **Models disagree** (low confidence) when too few of the models that apply to the stock solve (3 of 4, or both of a financial's two), their implied returns are more than 15 percentage points apart (or more than 5 apart and wider than their median), or one was capped. The screener hides those by default; the cut-offs are our judgement, not research findings.
 
 - **Cost of equity** is CAPM on the 10-year Treasury yield, with beta adjusted toward the average (Vasicek, then Levi-Welch).
 - **Cost of debt** adds the spread for a synthetic credit rating from Damodaran’s table.

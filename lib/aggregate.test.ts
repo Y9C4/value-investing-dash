@@ -37,17 +37,29 @@ test("models that agree are not flagged", () => {
   assert.deepEqual(confidenceNotes(a), [])
 })
 
-test("fewer than three models is low confidence; none is no flag", () => {
+const FINANCIAL = (r: (number | null)[]): Reading[] =>
+  r.map((implied, i) => ({ implied, required: i % 2 === 0 ? null : KE }))
+
+test("two of four applicable models is low confidence; none is no flag", () => {
   const two = aggregateAlphas(read([null, 0.07, null, 0.07]))
   assert.equal(two.lowConfidence, true)
-  assert.match(confidenceNotes(two)[0], /Only 2 of 4/)
+  assert.equal(confidenceNotes(two)[0], "Only 2 of 4 models solved; at least 3 are needed.")
   const none = aggregateAlphas(read([null, null, null, null]))
   assert.equal(none.alpha, null)
   assert.equal(none.lowConfidence, null)
 })
 
-test("a switched-off selection lowers the model minimum", () => {
-  assert.equal(aggregateAlphas(read([null, 0.07, null, null]), 1).lowConfidence, false)
+test("a financial is judged on its two models: both agreeing is confident, one is not", () => {
+  const both = aggregateAlphas(FINANCIAL([null, 0.07, null, 0.071]))
+  assert.equal(both.applicable, 2)
+  assert.equal(both.lowConfidence, false)
+  const one = aggregateAlphas(FINANCIAL([null, 0.07, null, null]))
+  assert.equal(one.lowConfidence, true)
+  assert.equal(confidenceNotes(one)[0], "Only 1 of 2 applicable models solved; all 2 are needed.")
+})
+
+test("a model selection is judged on the selected models", () => {
+  assert.equal(aggregateAlphas([{ implied: 0.07, required: KE }]).lowConfidence, false)
 })
 
 test("clipping caps the return and flags it; the bound itself is not clipped", () => {
@@ -60,8 +72,12 @@ test("clipping caps the return and flags it; the bound itself is not clipped", (
 
 test("spread rules: absolute and relative to the median", () => {
   assert.equal(aggregateAlphas(read([0.05, 0.06, 0.25, 0.07])).reasons.wide, true)
-  assert.equal(aggregateAlphas(read([0.02, 0.02, 0.05, null])).reasons.relative, true)
+  assert.equal(aggregateAlphas(read([0.01, 0.02, 0.07, null])).reasons.relative, true)
   assert.equal(aggregateAlphas(read([0.05, 0.06, 0.07, null])).lowConfidence, false)
+})
+
+test("a near-zero median with a 3 pp spread is not flagged", () => {
+  assert.equal(aggregateAlphas(read([-0.015, 0, 0.015, null])).lowConfidence, false)
 })
 
 test("a missing required return drops the model", () => {
