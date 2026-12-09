@@ -135,11 +135,13 @@ gcloud run deploy margin-solver \
   --set-secrets "SUPABASE_SERVICE_ROLE_KEY=supabase-key:latest,BACKFILL_TOKEN=backfill-token:latest,MARGIN_ORIGIN_SECRET=margin-origin:latest"
 ```
 
-Also set `SUPABASE_URL`, which is not a secret:
+Also set `SUPABASE_URL`, which is not a secret, and `SEC_USER_AGENT`, which
+the SEC requires to name the requester and a contact address. Without it the
+weekly fundamentals job skips the SEC share-count fallback and logs one line:
 
 ```bash
 gcloud run services update margin-solver --region "$REGION" \
-  --update-env-vars "SUPABASE_URL=https://YOUR-PROJECT.supabase.co"
+  --update-env-vars "SUPABASE_URL=https://YOUR-PROJECT.supabase.co,SEC_USER_AGENT=Your Name your-email@example.com"
 ```
 
 Then capture the URL, which every later step needs:
