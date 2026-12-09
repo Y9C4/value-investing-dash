@@ -45,7 +45,11 @@ const UNBRACKETED = "Did not solve: no rate between long-run growth and 100% a y
 /** Why one model has no implied return, as far as the stored ratios can tell. */
 function unsolvedReason(stock: Stock, id: MethodId): string {
   // Without a market cap there is no price for any model to solve against.
-  if (stock.marketCap === null) return "Did not solve: no market capitalisation (share count missing)"
+  if (stock.marketCap === null) return "Did not solve: no market capitalisation (no share count dated in the last 90 days)"
+  // Every figure the models read comes from the annual statement, which the warehouse drops after 440 days.
+  if (stock.revenueBn === null && stock.fcfYield === null && stock.pbRatio === null) {
+    return "Did not solve: no annual financial statement from the last 440 days"
+  }
   if (id === "fcff" || id === "revenue") {
     if (stock.fcfYield === null) return "Did not solve: no free cash flow figure"
     if (id === "fcff" && stock.fcfYield <= 0) return "Did not solve: free cash flow is not positive"
