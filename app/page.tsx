@@ -93,7 +93,7 @@ export default async function OverviewPage() {
           </p>
           <p className="text-base leading-relaxed">
             <span className="font-semibold">Does it work?</span> On {holdout.months}{" "}
-            months of data it had never seen, {verdict}
+            months of data held back from the design, {verdict}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-3">
             <Link href="/screener" className={buttonVariants({ size: "sm" })}>

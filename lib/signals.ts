@@ -35,7 +35,7 @@ export type SignalComponent = {
 }
 
 /** Stated wherever an IC is shown. */
-export const SIGNAL_EVIDENCE = `Rank IC measures how well one month's ranking predicted the order of the next month's returns, after removing common market factors. 0 means no better than chance. We designed everything on ${DEVELOPMENT_SPAN} (${EVIDENCE.signals[0].development.months} months), locked the rules, then tested them once on ${HOLDOUT_SPAN} (${EVIDENCE.signals[0].holdout.months} months), which they had never seen. A t-stat of about 2 or more suggests a result is unlikely to be luck.`
+export const SIGNAL_EVIDENCE = `Rank IC measures how well one month's ranking predicted the order of the next month's returns, after removing common market factors. 0 means no better than chance. We designed everything on ${DEVELOPMENT_SPAN} (${EVIDENCE.signals[0].development.months} months), locked the rules, then tested them on ${HOLDOUT_SPAN} (${EVIDENCE.signals[0].holdout.months} months), which they had not been fitted to. We changed how the four models are combined after that first test, so those months have now been looked at twice. A t-stat of about 2 or more suggests a result is unlikely to be luck.`
 
 /** "0.054 (t = 1.92)". */
 export function formatIc(stats: { ic: number; t: number }): string {

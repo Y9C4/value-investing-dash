@@ -57,7 +57,7 @@ const signed = (x: number, digits: number) =>
 
 const byId = (id: string) => EVIDENCE.signals.find((s) => s.id === id)!
 
-function SampleCells({ s }: { s: SampleStats }) {
+function SampleCells({ s }: { s: Pick<SampleStats, "ic" | "t" | "hit" | "spread"> }) {
   return (
     <>
       <TableCell className="border-l border-border text-right font-figure">{s.ic.toFixed(3)}</TableCell>
@@ -103,11 +103,12 @@ export default function ResearchPage() {
           </h2>
           <p className="text-sm leading-relaxed">
             We designed the value + momentum score on {vm.development.months}{" "}
-            months of history, locked the rules, then tested it once on{" "}
+            months of history, locked the rules, then tested it on{" "}
             {vm.holdout.months} later months. It kept {Math.round(keptShare * 100)}%
             of its predictive strength, measured by rank IC: how closely a
             month&rsquo;s ranking matched the next month&rsquo;s returns, where 0
-            is chance.
+            is chance. We changed how the four models are combined after that
+            first test (below), so those months have been looked at twice.
           </p>
           <dl className="grid grid-cols-3 gap-px overflow-clip rounded-lg border border-border bg-border [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5">
             <div>
@@ -223,6 +224,64 @@ export default function ResearchPage() {
               factors have been tried. Fifths are equal-weighted.
             </p>
           </Details>
+        </PanelBody>
+      </Panel>
+
+      <Panel>
+        <PanelHeader>
+          <PanelTitle>Mean against median</PanelTitle>
+          <PanelMeta>same months, same target</PanelMeta>
+        </PanelHeader>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Signal · how the four models are combined</TableHead>
+                <TableHead className="border-l border-border text-right">Design IC</TableHead>
+                <TableHead className="text-right">t-stat</TableHead>
+                <TableHead className="text-right">Months it worked</TableHead>
+                <TableHead className="text-right">Top − bottom / month</TableHead>
+                <TableHead className="border-l border-border text-right">Test IC</TableHead>
+                <TableHead className="text-right">t-stat</TableHead>
+                <TableHead className="text-right">Months it worked</TableHead>
+                <TableHead className="text-right">Top − bottom / month</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {EVIDENCE.oldRule.flatMap((old) => {
+                const live = byId(old.id)
+                return [
+                  { key: `${old.id}-mean`, label: `${live.label} · mean (first run)`, row: old },
+                  { key: `${old.id}-median`, label: `${live.label} · median (live)`, row: live },
+                ]
+              }).map(({ key, label, row }) => (
+                <TableRow key={key}>
+                  <TableCell className="font-medium whitespace-nowrap">{label}</TableCell>
+                  <SampleCells s={row.development} />
+                  <SampleCells s={row.holdout} />
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+        <PanelBody className="flex flex-col gap-2 border-t border-border">
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            The first design and test used the plain mean of the four models. We
+            switched to the median (each model&rsquo;s implied return capped at
+            −20% to +50% first) <em>after</em> the unseen test had been run,
+            because one outlying model could set a stock&rsquo;s whole reading.
+            That was a robustness fix, not a search for a better score, but it
+            means the unseen months were looked at twice and are no longer a
+            clean test of the final rule.
+          </p>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            We set the adoption rule beforehand: use the median unless its unseen
+            rank IC was worse than the mean&rsquo;s by more than 0.01. It was
+            worse by about 0.004, so it is live, a little weaker on the unseen
+            months. About {Math.round(EVIDENCE.lowConfidenceShare.holdout * 100)}% of stock-months in the test
+            are marked Models disagree, and the cut-offs behind that mark are our
+            judgement, not research findings.
+          </p>
         </PanelBody>
       </Panel>
 

@@ -575,7 +575,7 @@ export function WorkedExample({
         <Step
           n={5}
           title="Was it tested fairly?"
-          text="We made every choice on the earlier months, locked the rules, then scored them once on later months the model had never seen."
+          text="We made every choice on the earlier months, locked the rules, then scored them on later months held back from the design. We changed how the four models are combined after that test, so those months have been looked at twice."
           caption={
             chosen && kept !== null ? (
               <>

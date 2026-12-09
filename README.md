@@ -43,7 +43,7 @@ The third row is the one most screeners skip. Every strategy here carries its re
 - **Measure:** rank IC, the correlation between this month’s ranking and the order of next month’s returns. 0 is chance.
 - **Design period:** 23 months, Mar 2023 - Jan 2025. Every choice was made here.
 - **Gap:** Feb - Apr 2025 is skipped so no return window overlaps both sides.
-- **Unseen test (holdout):** 16 months, May 2025 - Aug 2026. The rules were frozen first, then run once.
+- **Unseen test (holdout):** 16 months, May 2025 - Aug 2026. The rules were frozen first, then run. The way the four models are combined changed afterwards (median instead of mean, for robustness), so these months have been looked at twice.
 - **Timing:** company accounts are only used from 60 days after the fiscal year ends.
 
 The holdout is historical data that was set aside, not a live forward record. The warehouse now archives each day’s signal, so a forward record is accumulating.
@@ -52,39 +52,39 @@ The holdout is historical data that was set aside, not a live forward record. Th
 
 | Signal | Design IC (t) | Unseen test IC (t) | Test months with IC > 0 | Test top fifth − bottom fifth, per month (t) |
 |---|---|---|---|---|
-| **Value + momentum** (default) | 0.054 (1.92) | 0.033 (1.04) | 63% | +0.33% (0.48) |
+| **Value + momentum** (default) | 0.056 (1.97) | 0.028 (0.90) | 56% | +0.27% (0.36) |
 | Momentum + earnings surprise | 0.035 (1.47) | 0.057 (2.01) | 75% | +1.75% (2.33) |
-| Value | 0.032 (1.18) | 0.023 (0.61) | 63% | −0.32% (−0.36) |
+| Value | 0.032 (1.18) | 0.018 (0.50) | 63% | −0.38% (−0.41) |
 | Momentum (12-1) | 0.029 (1.18) | 0.014 (0.30) | 50% | +1.09% (0.87) |
 | Earnings surprise | 0.024 (1.45) | 0.066 (3.31) | 75% | +1.62% (2.67) |
 
-A t-stat of about 2 is the usual bar for ruling out luck. Harvey, Liu and Zhu (2016) argue for 3 once many signals have been tried.
+A t-stat of about 2 is the usual bar for ruling out luck. Harvey, Liu and Zhu (2016) argue for 3 once many signals have been tried. The first run, before the switch to the median, scored value + momentum 0.054 (1.92) in design and 0.033 (1.04) in the test, and value 0.032 (1.18) and 0.023 (0.61); the median was worse by about 0.004 in the test, inside the 0.01 tolerance set beforehand.
 
-![Running total of monthly rank IC for all five signals, with the unseen test shaded](public/research/evidence/4-0.png)
+![Running total of monthly rank IC for all five signals, with the unseen test shaded](public/research/evidence/6-0.png)
 
 *A line that keeps climbing means the ranking kept pointing the right way. From the [evidence notebook](python-api/notebooks/evidence.ipynb), where “holdout” is the unseen test.*
 
 **What holds up**
 
-- All five signals kept a positive rank IC on data they had never seen.
+- All five signals kept a positive rank IC on data held back from the design.
 - Earnings surprise cleared the stricter t = 3 bar in the test, and momentum + earnings surprise cleared t = 2. Both are available in the screener.
 - Each reverse-DCF model scored a higher rank IC than the plain ratio built from the same figures, in all six comparisons on design data. None of those gaps is statistically significant.
 
 **What does not**
 
-- The default, value + momentum, kept about 60% of its strength and is **not statistically significant**. It stays the default because it was chosen before the test. Switching to the winner afterwards would leave nothing tested on unseen data.
-- The size of the return gap is **not a forecast**. The calibration slope (1 would be perfect) was 0.17 in design and −0.44 in the test. The site ranks on the gap and never presents it as expected return.
-- Value on its own lost 0.7% a month as a raw buy-cheap, sell-expensive portfolio in the design period. Against the Fama-French factors its alpha was −4.3% a year (t = −0.76).
+- The default, value + momentum, kept about half its strength and is **not statistically significant**. It stays the default because it was chosen before the test. Switching to the winner afterwards would leave nothing tested on unseen data.
+- The size of the return gap is **not a forecast**. The calibration slope (1 would be perfect) was 0.21 in design and −0.84 in the test. The site ranks on the gap and never presents it as expected return.
+- Value on its own lost 0.8% a month as a raw buy-cheap, sell-expensive portfolio in the design period. Against the Fama-French factors its alpha was −4.9% a year (t = −0.91).
 
-![Average next-month return by fifth of each ranking, design period against unseen test](public/research/evidence/6-0.png)
+![Average next-month return by fifth of each ranking, design period against unseen test](public/research/evidence/8-0.png)
 
 *Solid lines are the design period and dashed lines the unseen test. Only momentum + earnings surprise comes close to rising step by step in the test.*
 
-![Running total of the top fifth minus the bottom fifth for three strategies](public/research/evidence/8-0.png)
+![Running total of the top fifth minus the bottom fifth for three strategies](public/research/evidence/10-0.png)
 
 *Summed monthly spreads in factor-adjusted return. This measures how well a signal separates stocks and is not a tradable return.*
 
-![Predicted return gap against realised return, by tenth](public/research/evidence/11-1.png)
+![Predicted return gap against realised return, by tenth](public/research/evidence/13-1.png)
 
 *Why the site shows percentiles. If the gap forecast returns, these points would sit on the dotted line.*
 
@@ -133,7 +133,7 @@ Backtest results holds the verdict, the full table, quintile returns, calibratio
 | **Revenue** | Revenue at a cash margin fading to the sector median, so temporarily cash-negative firms can be valued | WACC |
 | **Shareholder yield** | Dividends plus net buybacks, against market cap | Cost of equity |
 
-Each projects five years of cash flow fading to long-run growth, then a terminal value, and solves for the rate that equals today’s price. The **return gap** is that implied return minus the required return, averaged over the models that work for the company.
+Each projects five years of cash flow fading to long-run growth, then a terminal value, and solves for the rate that equals today’s price. The **return gap** is that implied return minus the required return, taken as the median over the models that work for the company, each implied return capped at −20% to +50% first. A valuation is marked **Models disagree** (low confidence) when fewer than 3 models solve, their implied returns are more than 15 percentage points apart (or wider than their median), or one was capped. The screener hides those by default; the cut-offs are our judgement, not research findings.
 
 - **Cost of equity** is CAPM on the 10-year Treasury yield, with beta adjusted toward the average (Vasicek, then Levi-Welch).
 - **Cost of debt** adds the spread for a synthetic credit rating from Damodaran’s table.

@@ -1,6 +1,6 @@
 # Proposal: Backtesting Valuation Signals with Reverse DCF
 
-**Status:** holdout run once on 2026-11-24 under the frozen specification (§19, `evidence.ipynb`) · **Last revised:** 2026-11-24
+**Status:** holdout first run 2026-11-24 under the frozen specification (§19, `evidence.ipynb`); aggregation rule changed afterwards, holdout scored under both rules (§20) · **Last revised:** 2026-12-09
 
 §1-§12 are the original plan. §13-§17 record what development found and what comes next: the signals added to the product, further models graded by feasibility, how each is tested, how the signal is shown on the screener, and the live data warehouse that computes it.
 
@@ -356,7 +356,7 @@ Every candidate goes through the same bench as §7, on the same development date
 
 | Component | Raw value | Shown as |
 |---|---|---|
-| Value | Combined expected alpha: the average of reverse FCFF, RIM, revenue and shareholder-yield alphas against CAPM | Percentile, with the four implied returns on the stock page |
+| Value | Combined expected alpha: the median of reverse FCFF, RIM, revenue and shareholder-yield alphas against CAPM, each implied return clipped to −20%..+50% first (§20; the first runs used the mean) | Percentile, with the four implied returns on the stock page |
 | Momentum | Return from 12 months to 1 month ago | Percentile, with the raw return |
 | Earnings surprise | (Reported − estimated EPS) ÷ price, latest report within 100 days | Percentile, with the raw surprise |
 
@@ -476,3 +476,25 @@ Run once, on the specification frozen in `warehouse.spec` (§18), by `notebooks/
 Calibration slope of value: 0.17 (t 0.30) in development, −0.44 (t −0.51) in the holdout.
 
 **Reading.** Every signal kept the sign of its development IC. The default composite kept about 60% of its strength and is not significant. Earnings surprise is the one factor above Harvey-Liu-Zhu's t = 3. The default is not changed on this evidence: the holdout tests the frozen choice, and re-choosing on it would leave no out-of-sample test until new months accrue. The site prints both samples beside every factor and strategy, read from `app/research/_data/evidence.json`.
+
+---
+
+## 20. Aggregation revision after the holdout (2026-12-09)
+
+**What changed.** The value signal was the plain mean of the four models' alphas. It is now the **median** of the models that solved, each implied return clipped to [−20%, +50%] before its own hurdle (WACC for FCFF and revenue, cost of equity for RIM and shareholder yield) is subtracted. A valuation is marked **low confidence** when fewer than 3 models solved, when the clipped implied returns span more than 15 pp or more than their own median, or when any was clipped. One definition runs in `warehouse.aggregate_alphas` (`supabase/migrations/20261209000000_median_value_signal.sql`), `backtest/aggregate.py` and `lib/aggregate.ts`; `backtest/test_aggregate.py` checks the SQL and Python agree on every live row.
+
+**Why.** Robustness, from a worked example: CNC's revenue model solved to 58.5% beside 6.3% (RIM) and 4.3% (shareholder yield), FCFF unsolved, so the mean read +12 pp "cheapest" while two of three models said overvalued. The literature favours simple equal-weight combinations over fitted weights (Timmermann 2006; Genre, Kenny, Meyler and Timmermann 2013); with three or four estimates a trimmed mean is the median. No source tests median against mean at n = 3-4 for valuation outputs, and the clip bounds and the 3 / 15 pp / 1.0 flag thresholds are practitioner choices, not literature values (`research_notes/Valuation demonstrator methodology fixes/q1_aggregation.md`).
+
+**Adoption rule, set before the re-run:** adopt the median as the live ranking signal if its unseen rank IC is not worse than the mean's by more than 0.01.
+
+| Signal, rule | Development IC (t) | Holdout IC (t) | Holdout months IC > 0 | Holdout Q5 − Q1 / month (t) |
+|---|---|---|---|---|
+| Value + momentum, mean (first run) | 0.054 (1.92) | 0.033 (1.04) | 63% | +0.33% (0.48) |
+| Value + momentum, median (live) | 0.056 (1.97) | 0.028 (0.90) | 56% | +0.27% (0.36) |
+| Value, mean (first run) | 0.032 (1.18) | 0.023 (0.61) | 63% | −0.32% (−0.36) |
+| Value, median (live) | 0.032 (1.18) | 0.018 (0.50) | 63% | −0.38% (−0.41) |
+
+The median is worse in the holdout by 0.004 on both signals, inside the 0.01 tolerance, so it is live. About 43% of development stock-months and 41% of holdout stock-months are marked low confidence, mostly for want of a third model (financial firms have no WACC, so at most two models solve). Calibration slope of value, median rule: 0.21 (t 0.34) in development, −0.84 (t −0.91) in the holdout; value's development top-minus-bottom alpha against the five factors is −4.9% a year (t −0.91).
+
+**What this costs the evidence.** The holdout was scored under two rules, so it has been looked at twice and is not a clean test of the final specification; the next clean test waits on new months (`warehouse.signal_history`). `backtest.ipynb` and `backtest/ml` still use the mean (`alpha_combined`) as the design-period record; only `evidence.ipynb` and the site use the median. `warehouse.signal_history.value` holds the mean for rows archived before 2026-12-09 and the median after.
+
