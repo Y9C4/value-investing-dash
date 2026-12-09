@@ -366,8 +366,4 @@
     white-space: normal;
     padding-inline: 2px;
   }
-  /* The write-up's tables are short; the 8px size above is for the wide setups tables. */
-  .journal-report [data-slot="table"] {
-    font-size: 11px;
-  }
 }

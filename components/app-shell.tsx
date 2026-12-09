@@ -28,7 +28,6 @@ const NAV = [
 
 const ANOMALY_NAV = [
   { href: "/anomalies", label: "Today", match: (p: string) => p === "/anomalies" || p.startsWith("/anomalies/earnings-drift") },
-  { href: "/anomalies/journal", label: "Journal", match: (p: string) => p.startsWith("/anomalies/journal") },
   { href: "/anomalies/research", label: "Research", match: (p: string) => p.startsWith("/anomalies/research") },
 ]
 
