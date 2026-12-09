@@ -29,6 +29,7 @@ import yfinance as yf
 
 import config
 import dw
+import edgar
 import factors
 import membership
 
@@ -55,6 +56,8 @@ RETRY_BACKOFF_SECONDS = 2.0
 PRICE_CHUNK_SIZE = 50
 # Yahoo pages earnings dates; 40 reaches back about ten years.
 EARNINGS_DATES_LIMIT = 40
+# A newest stored share count older than this gets an SEC (then Yahoo info) count; the warehouse reads 90 days.
+STALE_SHARES_DAYS = 60
 
 
 def _result(
@@ -351,7 +354,7 @@ def _fetch_company(symbol: str) -> dict:
     share history and earnings dates fail soft."""
     fetched_at = datetime.now(timezone.utc)
     result = {"ticker": symbol, "items": [], "shares": [], "earnings": [],
-              "profile": None, "error": None, "warnings": []}
+              "profile": None, "vendor": {}, "error": None, "warnings": []}
 
     ticker = None
     for attempt in range(FETCH_ATTEMPTS):
@@ -388,6 +391,9 @@ def _fetch_company(symbol: str) -> dict:
             info.get("currency"),
             fetched_at,
         )
+        result["vendor"] = {"shares": info.get("sharesOutstanding"), "implied": info.get("impliedSharesOutstanding"),
+                            "cap": info.get("marketCap"),
+                            "price": info.get("currentPrice") or info.get("regularMarketPrice")}
     except Exception as exc:  # noqa: BLE001
         result["warnings"].append(f"profile: {exc}")
 
@@ -433,8 +439,10 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
     shares: list[tuple] = []
     earnings: list[tuple] = []
     profiles: list[tuple] = []
+    vendor: dict[str, dict] = {}
     failed: list[str] = []
     errors: list[str] = []
+    notes: list[str] = []
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         for res in pool.map(_fetch_company, universe):
@@ -445,6 +453,7 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
             items.extend(res["items"])
             shares.extend(res["shares"])
             earnings.extend(res["earnings"])
+            vendor[res["ticker"]] = res["vendor"]
             if res["profile"]:
                 profiles.append(res["profile"])
             if res["warnings"]:
@@ -458,6 +467,17 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
         )
         upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
                               ["ticker", "date"], shares)
+        # Yahoo's share history stops for some tickers; fill from SEC filings, then Yahoo's current info.
+        today = date.today()
+        latest = dict(conn.execute("select ticker, max(date) from raw.shares_outstanding group by ticker").fetchall())
+        stale = {t: latest.get(t) for t in universe if latest.get(t, date.min) < today - timedelta(days=STALE_SHARES_DAYS)}
+        try:
+            filled, notes = edgar.fallback_shares(stale, vendor, today)
+        except Exception as exc:  # noqa: BLE001 - the statements above must still commit
+            filled = []
+            errors.append(f"share-count fill: {type(exc).__name__}: {exc}")
+        upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
+                              ["ticker", "date"], filled)
         upserted += dw.upsert(conn, "raw.earnings",
                               ["ticker", "report_date", "eps_estimate", "reported_eps"],
                               ["ticker", "report_date"], earnings)
@@ -473,4 +493,5 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
         rows_fetched=len(items) + len(shares) + len(earnings) + len(profiles),
         rows_upserted=upserted,
         errors=errors,
+        notes=notes,
     )
