@@ -5,7 +5,7 @@
  * solves from (supabase/migrations/20261123000001_principled_spec.sql).
  */
 
-import { noBetaReason, unsolvedReason } from "@/lib/reasons"
+import { betaShortfall, noBetaReason, unsolvedReason } from "@/lib/reasons"
 import { SIGNAL_BAND_LABELS, type SignalBand } from "@/lib/signals"
 import {
   BAND_LABELS,
@@ -31,7 +31,10 @@ const FINANCIAL = "Financial Services"
 export function noWaccReason(stock: Stock): string | null {
   if (stock.signals?.requiredReturnFirm != null) return null
   if (stock.sector === FINANCIAL) return "No WACC: not computed for financial firms, whose debt is operating capital"
-  if (stock.signals?.requiredReturnEquity == null) return "No WACC: no cost of equity, because no beta was measured"
+  if (stock.signals?.requiredReturnEquity == null) {
+    const short = betaShortfall(stock)
+    return `No WACC: no cost of equity, because no beta was measured${short ? `, ${short}` : ""}`
+  }
   if (stock.marketCap === null) return "No WACC: no market capitalisation to weight equity by"
   if (stock.discountRates?.costOfDebt == null) return "No WACC: cost of debt unmeasured (no interest expense reported)"
   return "No WACC: a capital-structure input is missing"

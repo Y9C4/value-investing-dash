@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { noBetaReason, unsolvedReason } from "./reasons.ts"
+import { betaShortfall, noBetaReason, unsolvedReason } from "./reasons.ts"
 
 const stock = (over: Record<string, unknown> = {}) =>
   ({
@@ -21,6 +21,12 @@ test("a stock short of sessions says how many it has against the 120 needed", ()
   )
   assert.match(noBetaReason(stock({ betaObservations: 87 })), /only 87 of the 120/)
   assert.match(noBetaReason(stock({ betaObservations: null })), /only 0 of the 120/)
+})
+
+test("the shortfall is the phrase the WACC reason reuses, and null when there is nothing to say", () => {
+  assert.equal(betaShortfall(stock({ betaObservations: 87 })), "only 87 of the 120 sessions needed for a beta")
+  assert.equal(betaShortfall(stock()), null)
+  assert.equal(betaShortfall(stock({ betaObservations: 200 })), null)
 })
 
 test("without a session count the beta reason claims no number", () => {

@@ -8,13 +8,19 @@
 import type { MethodId, Stock } from "@/lib/valuation"
 import { MIN_BETA_SESSIONS, SHARES_WINDOW_DAYS, STATEMENT_STALE_DAYS } from "./warehouse-spec.ts"
 
+/** "only 48 of the 120 sessions needed for a beta"; null when the count is unknown or enough. */
+export function betaShortfall(stock: Pick<Stock, "betaObservations">): string | null {
+  const sessions = stock.betaObservations
+  if (sessions === undefined || (sessions ?? 0) >= MIN_BETA_SESSIONS) return null
+  return `only ${sessions ?? 0} of the ${MIN_BETA_SESSIONS} sessions needed for a beta`
+}
+
 /** Why there is no cost of equity: no beta, and how far the stock is from the sessions it needs. */
 export function noBetaReason(stock: Pick<Stock, "betaObservations">): string {
-  const sessions = stock.betaObservations
-  if (sessions === undefined || (sessions ?? 0) >= MIN_BETA_SESSIONS) {
-    return `No cost of equity: no beta measured (needs ${MIN_BETA_SESSIONS} sessions with a market return)`
-  }
-  return `No cost of equity: no beta measured, only ${sessions ?? 0} of the ${MIN_BETA_SESSIONS} sessions needed for a beta`
+  const short = betaShortfall(stock)
+  return short
+    ? `No cost of equity: no beta measured, ${short}`
+    : `No cost of equity: no beta measured (needs ${MIN_BETA_SESSIONS} sessions with a market return)`
 }
 
 // The solver brackets the rate between long-run growth and 100% a year and
