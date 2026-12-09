@@ -41,6 +41,8 @@ def test_cover_page_classes_are_summed_with_their_scale_and_date():
     assert edgar.cover_from_filing((FIX / "cover_bfb.htm").read_text()) == (458_864_265, "2026-11-30", 2)
     # scale=6, and a duration context ahead of the instants must not be taken for one
     assert edgar.cover_from_filing((FIX / "cover_googl.htm").read_text()) == (12_294_000_000, "2026-10-21", 3)
+    # a combined filing also states its subsidiaries' counts (LegalEntityAxis, repeated): only the parent's is ours
+    assert edgar.cover_from_filing((FIX / "cover_es.htm").read_text()) == (377_027_555, "2026-10-31", 1)
     assert edgar.cover_from_filing("<html></html>") is None
 
 

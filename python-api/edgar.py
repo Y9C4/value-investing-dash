@@ -280,20 +280,23 @@ def cover_from_filing(text: str) -> tuple[float, str, int] | None:
     """(sum, date, classes) of the cover counts in a filing's inline XBRL, for the newest date.
 
     companyfacts leaves per-class (dimensional) facts out, so a multi-class filer's cover is read here.
+    Counts of other registrants in a combined filing (LegalEntityAxis) are not this company's shares.
     shortcut: regex over `ix:nonFraction`, not an XBRL parser; an odd number format is skipped, upgrade if one matters."""
-    found = []
+    found = {}
     for m in re.finditer(r'<ix:nonFraction\b([^>]*name="dei:EntityCommonStockSharesOutstanding"[^>]*)>(.*?)</ix:nonFraction>',
                          text, re.S | re.I):
         attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
         digits = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", "", m.group(2)))
-        ctx = re.search(rf'<xbrli:context id="{re.escape(attrs.get("contextRef", ""))}"[^>]*>(?:(?!</xbrli:context>).)*?'
-                        r"<xbrli:instant>([^<]+)</xbrli:instant>", text, re.S | re.I)
-        if digits and ctx:
-            found.append((ctx.group(1).strip(), float(digits) * 10 ** int(attrs.get("scale", 0))))
+        ctx = re.search(rf'<xbrli:context id="{re.escape(attrs.get("contextRef", ""))}"[^>]*>((?:(?!</xbrli:context>).)*)',
+                        text, re.S | re.I)
+        day = ctx and re.search(r"<xbrli:instant>([^<]+)</xbrli:instant>", ctx.group(1))
+        axes = ctx and tuple(re.findall(r'dimension="([^"]+)">([^<]+)<', ctx.group(1)))
+        if digits and day and all(axis != "dei:LegalEntityAxis" for axis, _ in axes):
+            found[day.group(1).strip(), axes] = float(digits) * 10 ** int(attrs.get("scale", 0))  # a fact can repeat
     if not found:
         return None
     day = max(d for d, _ in found)
-    counts = [v for d, v in found if d == day]
+    counts = [v for (d, _), v in found.items() if d == day]
     return sum(counts), day, len(counts)
 
 
