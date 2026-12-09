@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { formatMarketCap, formatPct, formatPp, formatSignedPct } from "./format.ts"
+import { formatMarketCap, formatPct, formatPp, formatSignedPct, formatSignedPctFine } from "./format.ts"
 
 test("formatPp: true minus, no sign at zero, dash when missing", () => {
   assert.equal(formatPp(0.015), "+1.5 pp")
@@ -23,4 +23,14 @@ test("formatMarketCap switches to trillions before $1000B", () => {
   assert.equal(formatMarketCap(999.6), "$1.00T")
   assert.equal(formatMarketCap(743.2), "$743B")
   assert.equal(formatMarketCap(5.4), "$5.4B")
+})
+
+test("formatSignedPctFine shows basis points under 0.1% and never a nonzero value as 0.0%", () => {
+  assert.equal(formatSignedPctFine(-0.00027494, 2), "−2.7 bp")
+  assert.equal(formatSignedPctFine(0.00049, 2), "+4.9 bp")
+  assert.equal(formatSignedPctFine(0.0037, 2), "+0.37%")
+  assert.equal(formatSignedPctFine(0.1246, 1), "+12.5%")
+  assert.equal(formatSignedPctFine(0, 2), "0.0 bp")
+  assert.equal(formatSignedPctFine(0.000001, 2), "0.0 bp")
+  assert.equal(formatSignedPctFine(null), "—")
 })

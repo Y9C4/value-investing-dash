@@ -86,9 +86,9 @@ test("the row's drift standard errors reach the engine and each choice carries i
   assert.deepEqual(toEngine({ ...row, drift_se: driftSe }, curve)!.setup.driftSe, driftSe)
   const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const choice = chooseTrades({ ...row, days_elapsed: 1, drift_se: driftSe.map((_, d) => (d > 1 ? 0.001 : null)) }, long)?.any
-  assert.ok(choice && choice !== "untradable" && typeof choice.cautiousReturn === "number")
+  assert.ok(choice && typeof choice === "object" && typeof choice.cautiousReturn === "number")
   const none = chooseTrades({ ...row, days_elapsed: 1 }, long)?.any
-  assert.ok(none && none !== "untradable" && none.cautiousReturn === null)
+  assert.ok(none && typeof none === "object" && none.cautiousReturn === null)
   assert.ok(typeof choice.best.score === "number" && Number.isFinite(choice.best.score))
 })
 
@@ -101,14 +101,15 @@ test("chooseTrades prices with the stock's own vol ratio, and with the default w
   const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const ret = (r: typeof row) => {
     const pick = chooseTrades({ ...r, days_elapsed: 1 }, long)?.any
-    assert.ok(pick && pick !== "untradable")
+    assert.ok(pick && typeof pick === "object")
     return pick.best.expectedReturn
   }
   assert.equal(assumptionsOf({ ...row, rv_ratio: 0.8 }).rvRatio, 0.8)
-  assert.equal(assumptionsOf({ ...row, rv_ratio: null }).rvRatio, 0.9)
-  assert.equal(ret({ ...row, rv_ratio: null }), ret({ ...row, rv_ratio: 0.9 }))
-  assert.equal(ret(row), ret({ ...row, rv_ratio: 0.9 }))
-  assert.notEqual(ret({ ...row, rv_ratio: 0.8 }), ret({ ...row, rv_ratio: 0.9 }))
+  assert.equal(assumptionsOf({ ...row, rv_ratio: null }).rvRatio, 0.97)
+  assert.equal(ret({ ...row, rv_ratio: null }), ret({ ...row, rv_ratio: 0.97 }))
+  assert.equal(ret(row), ret({ ...row, rv_ratio: 0.97 }))
+  assert.notEqual(ret({ ...row, rv_ratio: 0.9 }), ret({ ...row, rv_ratio: 0.97 }))
+  assert.equal(ret({ ...row, rv_ratio: 0.5 }), ret({ ...row, rv_ratio: 0.85 }))
 })
 
 test("toTodaySetup drops the chain and drift_se and keeps the choices", () => {
@@ -117,4 +118,11 @@ test("toTodaySetup drops the chain and drift_se and keeps the choices", () => {
   assert.equal(out.setup.ticker, "AAA")
   assert.deepEqual(out.choices, chooseTrades(row, curve))
   assert.equal(toTodaySetup({ ...row, chain: null }, curve).choices, null)
+})
+
+test("a kind with no liquid trade says why: thin quotes, or no trade at all without a chain", () => {
+  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
+  const illiquid = row.chain!.map(([e, t, k, b, a, iv]) => [e, t, k, b, a, iv, 5, 0])
+  assert.equal(chooseTrades({ ...row, days_elapsed: 1, chain: illiquid } as typeof row, long)?.any, "thin quotes")
+  assert.equal(chooseTrades({ ...row, days_elapsed: 1, chain: [] }, long), null)
 })

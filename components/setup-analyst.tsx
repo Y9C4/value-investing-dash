@@ -15,9 +15,10 @@ import { TradePlan } from "@/components/trade-plan"
 import { fmtDate, usd } from "@/components/trade-format"
 import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { daysLabel, legsLabel } from "@/lib/drift-setups"
+import { daysLabel, FLAG_INFO, legsLabel } from "@/lib/drift-setups"
+import type { Signal } from "@/lib/drift-signal"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { cautiousReturn, DEFAULTS, hasEdge, kindOf, pickRecommended, search, sharpeEquivalent, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { cautiousReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -64,6 +65,8 @@ const PART_INFO: Record<(typeof PARTS)[number]["key"] | (typeof GREEK_PARTS)[num
   residual: "What the buy-date Greeks do not explain: delta, gamma and vega themselves changing as time passes and the stock moves.",
 }
 
+const FLAGS_INFO = Object.entries(FLAG_INFO).map(([flag, text]) => `${flag[0].toUpperCase()}${flag.slice(1)}: ${text}`).join(" ")
+
 const COLS: { key: string; label: string; info: React.ReactNode; num?: boolean; sort: (c: Candidate) => number | string }[] = [
   { key: "structure", label: "Structure", info: "The kind of trade. Debit structures are bought; credit spreads sell the near leg and buy a further one for protection.", sort: (c) => c.structure },
   { key: "trade", label: "Trade", info: "The contracts to buy and sell.", sort: (c) => legsLabel(c.legs) },
@@ -85,7 +88,7 @@ const COLS: { key: string; label: string; info: React.ReactNode; num?: boolean; 
     sort: (c) => c.best.deltaPerTheta ?? -Infinity,
   },
   { key: "liq", label: "Liquidity", num: true, info: "0 to 100, from the widest bid-ask gap and the thinnest open interest among the legs. Under 40 is thin.", sort: (c) => c.best.liquidity },
-  { key: "flags", label: "Flags", info: "Assignment risk: a sold leg is already in the money, so it can be exercised against you early. Wide market: a leg's bid-ask gap is over 10% of its mid price.", sort: (c) => c.best.flags.length },
+  { key: "flags", label: "Flags", info: FLAGS_INFO, sort: (c) => c.best.flags.length },
 ]
 
 const Flags = ({ flags }: { flags: string[] }) =>
@@ -135,8 +138,8 @@ function Fact({ label, info, value, className }: { label: string; info: string; 
 const fixed = (v: number, d: number) => v.toFixed(d).replace("-", "−")
 const tone = (x: number) => (x > 0 ? "text-undervalued" : x < 0 ? "text-overvalued" : "")
 
-export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: { ticker: string; setup: Setup; quotes: Quote[]; estimatedRvRatio: number | null; why: React.ReactNode }) {
-  const [rvRatio, setRvRatio] = useState(estimatedRvRatio ?? DEFAULTS.rvRatio)
+export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, why }: { ticker: string; setup: Setup; quotes: Quote[]; estimatedRvRatio: number | null; signal: Signal; why: React.ReactNode }) {
+  const [rvRatio, setRvRatio] = useState(clampRvRatio(estimatedRvRatio ?? DEFAULTS.rvRatio))
   const [erp, setErp] = useState(DEFAULTS.erp)
   const [hedgeMarket, setHedgeMarket] = useState(setup.side === "bear")
   const [ivShift, setIvShift] = useState(0)
@@ -189,7 +192,9 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
   // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
   const rec = useMemo(() => pickRecommended(list), [list])
   const cautious = useMemo(() => (rec ? cautiousReturn(setup, rec, { rvRatio, erp, hedgeMarket, ivShift }) : null), [rec, setup, rvRatio, erp, hedgeMarket, ivShift])
-  const edge = rec !== null && hasEdge(rec.best.expectedReturn, cautious)
+  const contradicted = signal.status === "contradicted"
+  const edge = rec !== null && !contradicted && hasEdge(rec.best.expectedReturn, cautious)
+  const notes = [...signal.warnings, ...(rec?.best.flags.includes(EARNINGS_FLAG) ? [{ label: EARNINGS_FLAG, detail: FLAG_INFO[EARNINGS_FLAG] }] : [])]
   const recCell: Cell | null = rec ? { cand: rec, r: rec.best } : null
   const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : recCell
   const kindText = kind === "any" ? "" : `${KINDS.find((k) => k.key === kind)!.text.toLowerCase()} `
@@ -217,11 +222,11 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
         <Slider
           id="rv-ratio"
           label="Realised / implied vol"
-          info={`How volatile the stock is expected to be in practice compared with what the option prices imply. ${estimatedRvRatio === null ? `Default ${formatPct(DEFAULTS.rvRatio, 0)}: not enough implied-vol history yet.` : `Starts at ${formatPct(estimatedRvRatio, 0)}, estimated from past reports for this stock.`} Lower makes bought options look worse.`}
+          info={`How volatile the stock is expected to be in practice compared with what the option prices imply. ${estimatedRvRatio === null ? `Starts at ${formatPct(DEFAULTS.rvRatio, 0)}, the average for single stocks: Driessen, Maenhout and Vilkov (2013) find about 0.97 for single names against about 0.90 for the S&P 500, and Carr and Wu (2009) agree on a small single-name premium. Low-to-moderate confidence.` : `Starts at ${formatPct(clampRvRatio(estimatedRvRatio), 0)}, estimated from this stock's own past reports.`} Lower makes bought options look worse. Limited to ${formatPct(RV_RATIO_MIN, 0)} to ${formatPct(RV_RATIO_MAX, 0)}.`}
           value={rvRatio}
-          min={Math.min(0.7, estimatedRvRatio ?? 0.7)}
-          max={Math.max(1.1, estimatedRvRatio ?? 1.1)}
-          step={0.05}
+          min={RV_RATIO_MIN}
+          max={estimatedRvRatio !== null && estimatedRvRatio > 1 ? RV_RATIO_MAX : 1}
+          step={0.01}
           display={formatPct(rvRatio, 0)}
           onChange={setRvRatio}
         />
@@ -253,7 +258,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
           <label htmlFor="hedge" className="cursor-pointer">Hedge the market</label>
           <Info title="Hedge the market" side="bottom">
             {setup.side === "bear"
-              ? "The put\u2019s expected return assumes you also hold S&P 500 exposure matching the position\u2019s delta times the stock\u2019s beta, so the index\u2019s rise doesn\u2019t count against it. The hedge\u2019s own cost isn\u2019t modelled. On by default for bearish setups."
+              ? "The position\u2019s expected return assumes you also hold S&P 500 exposure matching the position\u2019s delta times the stock\u2019s beta, so the index\u2019s rise doesn\u2019t count against it. The hedge\u2019s own cost isn\u2019t modelled. On by default for bearish setups."
               : "Removes the equity premium, as if the trade were paired with an offsetting index position sized by the stock\u2019s beta. What is left is the drift against the market, which is what the study measures."}
           </Info>
         </div>
@@ -312,12 +317,12 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
                   const b = c.best
                   const cell = { cand: c, r: b }
                   return (
-                    <TableRow key={key(c)} aria-selected={isSel(cell)} className={cn("relative font-figure", c.recommended && "bg-primary/10", isSel(cell) && "shadow-[inset_3px_0_0_var(--foreground)]")}>
+                    <TableRow key={key(c)} aria-selected={isSel(cell)} className={cn("relative font-figure", c.recommended && !contradicted && "bg-primary/10", isSel(cell) && "shadow-[inset_3px_0_0_var(--foreground)]")}>
                       <TableCell className="font-sans">
                         <button type="button" onClick={() => setPicked({ id: key(c), h: b.h })} className="text-left font-medium after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-foreground">
                           {c.structure}
                         </button>
-                        {c.recommended && <span className="ml-2 rounded border border-primary px-1 text-[10px] text-primary">recommended</span>}
+                        {c.recommended && !contradicted && <span className="ml-2 rounded border border-primary px-1 text-[10px] text-primary">recommended</span>}
                       </TableCell>
                       <TableCell className="font-sans">{legsLabel(c.legs)}</TableCell>
                       <TableCell>{fmtDate(c.expiry)}</TableCell>
@@ -511,7 +516,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
                       info="How far the stock must move from today by the sell date for the position to repay its cost. Negative for a put."
                       value={sel.r.breakevenMove === null ? DASH : formatSignedPct(sel.r.breakevenMove, 1)}
                     />
-                    <Fact label="Flags" info="Assignment risk: a sold leg is already in the money, so it can be exercised against you early. Wide market: a leg's bid-ask gap is over 10% of its mid price." value={<Flags flags={sel.r.flags} />} />
+                    <Fact label="Flags" info={FLAGS_INFO} value={<Flags flags={sel.r.flags} />} />
                     <Fact label="Liquidity" info="0 to 100, from the widest bid-ask gap and the thinnest open interest among the legs. Under 40 is thin." value={`${sel.r.liquidity} / 100`} />
                     <Fact label="Bad case (p10)" info="One modelled outcome in ten is worse than this return." value={formatSignedPct(sel.r.p10, 0)} />
                     <Fact label="Median (p50)" info="Half of modelled outcomes are better than this return and half worse." value={formatSignedPct(sel.r.p50, 0)} />
@@ -553,12 +558,23 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
       <div className="contents xl:sticky xl:top-14 xl:col-start-2 xl:row-start-1 xl:flex xl:max-h-[calc(100vh-4.5rem)] xl:flex-col xl:gap-6 xl:overflow-y-auto print:static print:max-h-none print:overflow-visible">
         <Panel className="max-xl:order-1">
           <PanelHeader>
-            <PanelTitle>Verdict</PanelTitle>
-            <PanelMeta>{!rec ? "not recommended" : !edge ? "no edge" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
+            <PanelTitle>
+              Verdict
+              <Info title="How the verdict is set" side="bottom">
+                A trade is dropped when the price since the report has moved against the signal by more than one standard deviation of the stock&rsquo;s usual movement over that many days (its one-year realised volatility), and flagged when it is past half a standard deviation or when the first reaction to the report went the other way in the first five days. These thresholds are judgement calls, not published rules.
+              </Info>
+            </PanelTitle>
+            <PanelMeta>{contradicted ? "contradicted" : !rec ? "not recommended" : !edge ? "no edge" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
           </PanelHeader>
           <PanelBody className="flex flex-col gap-4">
-            {!rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
-            {rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), {rec.best.expectedReturn <= 0
+            {contradicted && (
+              <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+                <span className="font-medium text-overvalued">Contradicted: no trade recommended.</span> {signal.reason}.
+                {rec && " The trades below show what the model would otherwise pick."}
+              </p>
+            )}
+            {!contradicted && !rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
+            {!contradicted && rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), {rec.best.expectedReturn <= 0
                 ? <>is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs.</>
                 : cautious === null
                   ? <>has no confidence interval on its drift yet.</>
@@ -570,6 +586,19 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, why }: {
                 {rec === recommended && <span className="text-muted-foreground">{reason}</span>}
               </p>
             )}
+            {notes.length > 0 && (
+              <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                {notes.map((n) => (
+                  <li key={n.label}>
+                    <span className="mr-1.5 rounded border border-border px-1 text-[10px] text-overvalued">{n.label}</span>
+                    {n.detail}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Whether post-earnings drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists.
+            </p>
           </PanelBody>
         </Panel>
 

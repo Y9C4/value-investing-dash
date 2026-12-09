@@ -36,6 +36,8 @@ export type Assumptions = {
   ivShift: number
 }
 
+export const EARNINGS_FLAG = "spans next earnings (estimated)"
+
 /** The first leg is the near-the-money one: its volatility drives the stock's modelled moves. */
 export type Leg = { type: OptType; strike: number; qty: 1 | -1; bid: number; ask: number; iv: number; openInterest: number }
 export type Parts = { carry: number; cash: number; market: number; drift: number; costs: number }
@@ -76,7 +78,7 @@ export type Result = {
   parts: Parts
   greekParts: GreekParts
   greeks: Greeks
-  /** "assignment risk" (a short leg is in the money) and "wide market" (a leg's spread exceeds 10% of mid). */
+  /** "assignment risk" (a short leg is in the money), "wide market" (a leg's spread exceeds 10% of mid) and `EARNINGS_FLAG` (the option outlives the next report). */
   flags: string[]
   /** Delta over |theta per day|; null when theta is about zero. */
   deltaPerTheta: number | null
@@ -102,7 +104,13 @@ export type Candidate = {
 
 export type SearchResult = { candidates: Candidate[]; recommended: Candidate | null; reason: string }
 
-export const DEFAULTS: Assumptions = { rvRatio: 0.9, erp: 0.05, hedgeMarket: false, minOpenInterest: 100, maxSpreadPct: 0.15, ivShift: 0 }
+// Single-name 30-day realised/implied is about 0.97 (Driessen, Maenhout and Vilkov 2013; the S&P 500 index is about 0.90), low-to-moderate confidence.
+// Values above 1.0 should come only from a stock's own calibrated ratio.
+export const RV_RATIO_MIN = 0.85
+export const RV_RATIO_MAX = 1.05
+export const clampRvRatio = (x: number) => Math.min(RV_RATIO_MAX, Math.max(RV_RATIO_MIN, x))
+
+export const DEFAULTS: Assumptions = { rvRatio: 0.97, erp: 0.05, hedgeMarket: false, minOpenInterest: 100, maxSpreadPct: 0.15, ivShift: 0 }
 const HOLD_GRID = [1, 2, 3, 5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 55, 59]
 const MS_DAY = 86400000
 
@@ -306,7 +314,7 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
   const { spot: S, rate: r, daysElapsed: da, curve } = setup
   const entryDay = dayOf(setup.entryDate)
   const t = (exitDay - entryDay) / 365
-  const sig = A.rvRatio * legs[0].iv
+  const sig = clampRvRatio(A.rvRatio) * legs[0].iv
   const s = sig * Math.sqrt(t)
   setNodes(s)
   const tau = (expiryDay - exitDay) / 365
@@ -324,7 +332,8 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
     // shortcut: early exercise of a short call before an ex-dividend date is not modelled, add dividends if it matters.
     if (l.qty < 0 && (l.type === "C" ? l.strike < S : l.strike > S)) assignment = true
   }
-  const flags = [...(assignment ? ["assignment risk"] : []), ...(maxPct > 0.1 ? ["wide market"] : [])]
+  // The next report is the setup's (Yahoo's calendar, else the last report plus 91 days), so an expiry past it carries a jump premium the model does not price separately.
+  const flags = [...(assignment ? ["assignment risk"] : []), ...(maxPct > 0.1 ? ["wide market"] : []), ...(expiryDay > dayOf(setup.nextReport) ? [EARNINGS_FLAG] : [])]
   // Pay the ask on what we buy and receive the bid on what we sell; negative is a credit.
   const entry = mid + hs
   const width = legs.length > 1 ? Math.abs(legs[0].strike - legs[1].strike) : 0
