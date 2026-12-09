@@ -32,7 +32,12 @@ import {
   TANGENCY_LABEL,
   type SelectedPortfolio,
 } from "@/lib/portfolio-selection"
-import { formatPercent } from "@/lib/format"
+import {
+  formatAxisPercent,
+  formatPercent,
+  formatSharpeRange,
+  formatSpan,
+} from "@/lib/format"
 
 /**
  * The two views of a solved frontier: the curve itself, and the Sharpe ratio
@@ -199,6 +204,117 @@ export function LegendDot({ hollow }: { hollow?: boolean }) {
         strokeWidth={hollow ? 1.6 : 0}
       />
     </svg>
+  )
+}
+
+/**
+ * What the max-Sharpe figures are worth: in-sample, against 1/N and the index,
+ * with one out-of-sample example. Everything comes from the response and every
+ * part is optional, so an older cached solve shows what it has, or nothing.
+ */
+export function TrustPanel({ data }: { data: FrontierResponse }) {
+  const { max_sharpe: tangency, equal_weight: equal, market, holdout, sharpe_se: se } = data
+  if (!equal && se == null && !holdout && data.shrinkage_weight == null) return null
+
+  const fitted = data.window_years ? `${formatSpan(data.window_years)} of past prices` : "past prices"
+  const rows = [
+    {
+      label: "Max-Sharpe portfolio",
+      note: se != null ? `±2 SE range ${formatSharpeRange(tangency.sharpe, se)}` : undefined,
+      ...tangency,
+    },
+    ...(equal ? [{ label: "Equal weight (1/N)", note: "same estimates", ...equal }] : []),
+    ...(market ? [{ label: "S&P 500", note: undefined, ...market }] : []),
+  ]
+  const figure = (value: string) => (
+    <span className="font-figure tabular-nums text-foreground">{value}</span>
+  )
+
+  return (
+    <Panel>
+      <PanelHeader>
+        <PanelTitle>How much to trust this</PanelTitle>
+        <PanelMeta>in-sample, fitted on {fitted}</PanelMeta>
+      </PanelHeader>
+      <PanelBody className="flex flex-col gap-3">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-muted-foreground">
+              <th scope="col" className="pb-1 font-semibold">Portfolio</th>
+              <th scope="col" className="pb-1 text-right font-semibold">Sharpe</th>
+              <th scope="col" className="pb-1 text-right font-semibold">Return</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label} className="border-t border-border align-top">
+                <th scope="row" className="py-1.5 pr-3 text-left font-normal">
+                  {row.label}
+                  {row.note && (
+                    <span className="block text-xs text-muted-foreground">{row.note}</span>
+                  )}
+                </th>
+                <td className="py-1.5 pl-3 text-right font-figure tabular-nums">
+                  {row.sharpe.toFixed(2)}
+                </td>
+                <td className="py-1.5 pl-3 text-right font-figure tabular-nums">
+                  {formatPercent(row.return)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {holdout && (
+          <p className="text-sm leading-relaxed">
+            On the last {formatSpan(holdout.test_years)}, the same weights, fitted on the{" "}
+            {formatSpan(holdout.fit_years)} before that, scored a Sharpe of{" "}
+            {figure(holdout.max_sharpe.sharpe.toFixed(2))} versus{" "}
+            {figure(holdout.equal_weight.sharpe.toFixed(2))} for equal weight
+            {holdout.market && (
+              <>
+                {" "}and {figure(holdout.market.sharpe.toFixed(2))} for the S&amp;P 500
+              </>
+            )}
+            . One window is an example, not proof
+            {holdout.sharpe_se != null && (
+              <>
+                : a Sharpe over this span carries a standard error of about{" "}
+                {figure(`±${holdout.sharpe_se.toFixed(1)}`)}
+              </>
+            )}
+            .
+          </p>
+        )}
+        {holdout === null && (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            No out-of-sample check for these settings.
+          </p>
+        )}
+
+        <div className="flex flex-col gap-1.5 text-xs leading-relaxed text-muted-foreground">
+          {data.max_stock_weight && data.n_assets && data.max_stock_weight * data.n_assets < 1.05 && (
+            <p>
+              The {formatAxisPercent(data.max_stock_weight)} position cap leaves almost no room to
+              differ from equal weight, so these two portfolios are nearly the same.
+            </p>
+          )}
+          <p>
+            Expected returns are shrunk
+            {data.shrinkage_weight != null && ` ${formatAxisPercent(data.shrinkage_weight)}`}{" "}
+            toward the average and are not forecasts. The weights were chosen on the same
+            prices they are scored on, so the in-sample Sharpe is optimistic by
+            construction; the ±2 SE range allows for sampling noise only.
+          </p>
+          <p>
+            Return gap of holdings, in the strip above, is the price-implied return minus
+            the required return of the stocks held. Negative means the optimiser holds
+            stocks this site&rsquo;s own valuation calls expensive, because it optimises
+            past returns, not the valuation signal.
+          </p>
+        </div>
+      </PanelBody>
+    </Panel>
   )
 }
 

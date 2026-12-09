@@ -2,7 +2,14 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { formatMarketCap, formatPct, formatPp, formatSignedPct } from "./format.ts"
+import {
+  formatMarketCap,
+  formatPct,
+  formatPp,
+  formatSharpeRange,
+  formatSignedPct,
+  formatSpan,
+} from "./format.ts"
 
 test("formatPp: true minus, no sign at zero, dash when missing", () => {
   assert.equal(formatPp(0.015), "+1.5 pp")
@@ -23,4 +30,16 @@ test("formatMarketCap switches to trillions before $1000B", () => {
   assert.equal(formatMarketCap(999.6), "$1.00T")
   assert.equal(formatMarketCap(743.2), "$743B")
   assert.equal(formatMarketCap(5.4), "$5.4B")
+})
+
+test("formatSharpeRange is the two-standard-error range", () => {
+  assert.equal(formatSharpeRange(2.14, 0.59), "0.96 to 3.32")
+  assert.equal(formatSharpeRange(0.1, 0.5), "-0.90 to 1.10")
+})
+
+test("formatSpan says months under two years and years above", () => {
+  assert.equal(formatSpan(0.98), "12 months")
+  assert.equal(formatSpan(1.96), "24 months")
+  assert.equal(formatSpan(2.94), "2.9 years")
+  assert.equal(formatSpan(0.01), "1 month")
 })
