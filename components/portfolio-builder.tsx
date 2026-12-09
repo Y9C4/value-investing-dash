@@ -12,6 +12,7 @@ import {
 import {
   FrontierChart,
   SharpeCurve,
+  TrustPanel,
 } from "@/components/efficient-frontier"
 import {
   HoldingsChart,
@@ -41,6 +42,7 @@ import {
   formatPercent,
   formatPp,
   formatSharpeDelta,
+  formatSpan,
 } from "@/lib/format"
 import {
   methodAlpha,
@@ -163,7 +165,7 @@ export function PortfolioBuilder({
    */
   const [selected, setSelected] = useState<SelectedPortfolio>(MAX_SHARPE)
   /**
-   * Which models the implied excess return averages. Empty means all of them, the
+   * Which models the implied excess return takes the median of. Empty means all of them, the
    * same reading the screener's rail uses.
    *
    * Not part of `PortfolioSettings`: those are solver inputs and changing one
@@ -651,6 +653,9 @@ export function PortfolioBuilder({
                   </h2>
                   <span className="font-figure text-xs text-muted-foreground">
                     {heldCount} {heldCount === 1 ? "position" : "positions"}
+                    {!isBaseline &&
+                      data.window_years &&
+                      ` · in-sample, fitted on ${formatSpan(data.window_years)} of past prices`}
                   </span>
                 </div>
 
@@ -705,6 +710,9 @@ export function PortfolioBuilder({
                   />
                 </StatStrip>
               </div>
+
+              {/* About the max-Sharpe portfolio specifically, so only beside it. */}
+              {!isBaseline && selected.kind === "maxSharpe" && <TrustPanel data={data} />}
 
               {/* The frontier is the hero, with the list of its portfolios to
                   its right, no taller than the chart. Where the two do not fit

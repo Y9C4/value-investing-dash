@@ -8,6 +8,7 @@
  * warehouse percentiles; both sides use the same `cume_dist` arithmetic.
  */
 
+import { DEFAULT_HIDE_LOW_CONFIDENCE, hiddenByConfidence } from "@/lib/aggregate"
 import { evidenceFor } from "@/lib/evidence"
 import { cumeDist } from "@/lib/rank"
 import {
@@ -21,6 +22,7 @@ import {
 } from "@/lib/signals"
 import {
   impliedAlpha,
+  valueReading,
   valuationBand,
   type MethodId,
   type Stock,
@@ -140,9 +142,11 @@ export type ScreenerFilters = {
   /** Null is no cap. A cap excludes stocks whose beta is unmeasured. */
   maxBeta: number | null
   graham: boolean
+  /** Drop stocks whose models disagree (lib/aggregate.ts). Ranks are drawn first, over every stock. */
+  hideLowConfidence: boolean
 }
 
-/** Everything ranked on value + momentum, nothing cut. */
+/** Everything ranked on value + momentum; only low-confidence valuations are held back. */
 export const DEFAULT_FILTERS: ScreenerFilters = {
   preset: "value-momentum",
   search: "",
@@ -153,6 +157,7 @@ export const DEFAULT_FILTERS: ScreenerFilters = {
   methods: [],
   maxBeta: null,
   graham: false,
+  hideLowConfidence: DEFAULT_HIDE_LOW_CONFIDENCE,
 }
 
 export type Preset = {
@@ -205,8 +210,15 @@ export const PRESETS: Preset[] = [
 export function applyPreset(filters: ScreenerFilters, id: PresetId): ScreenerFilters {
   const preset = PRESETS.find((p) => p.id === id)
   if (!preset) return filters
-  // Search and sector are orthogonal to a strategy, so they survive the switch.
-  return { ...DEFAULT_FILTERS, search: filters.search, sectors: filters.sectors, ...preset.apply, preset: id }
+  // Search, sector and the confidence filter are orthogonal to a strategy, so they survive the switch.
+  return {
+    ...DEFAULT_FILTERS,
+    search: filters.search,
+    sectors: filters.sectors,
+    hideLowConfidence: filters.hideLowConfidence,
+    ...preset.apply,
+    preset: id,
+  }
 }
 
 export function applyFilters(
@@ -235,6 +247,15 @@ export function applyFilters(
       return false
     }
     if (filters.graham && !passesGraham(stock)) return false
+    if (
+      hiddenByConfidence(
+        filters.hideLowConfidence,
+        filters.signals.includes("value"),
+        valueReading(stock, filters.methods).lowConfidence
+      )
+    ) {
+      return false
+    }
     if (
       filters.signalBands.length > 0 &&
       !filters.signalBands.includes(signalBand(ranking.score.get(stock.ticker) ?? null))
@@ -267,5 +288,6 @@ export function activeFilterCount(filters: ScreenerFilters): number {
   }
   if (filters.methods.length > 0) count += 1
   if (filters.maxBeta !== null) count += 1
+  if (filters.hideLowConfidence !== DEFAULT_FILTERS.hideLowConfidence) count += 1
   return count
 }

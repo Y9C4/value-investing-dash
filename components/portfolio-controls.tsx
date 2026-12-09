@@ -284,7 +284,7 @@ export function PortfolioControls({
   resolved: { minWeight?: string; maxWeight?: string }
   /** Set when the service solved fewer frontier points than asked for. */
   cappedNote?: string
-  /** Models the implied excess return averages. Empty means all of them. */
+  /** Models the implied excess return takes the median of. Empty means all of them. */
   methods: MethodId[]
   onMethodsChange: (next: MethodId[]) => void
   /** How many of the held names each model could value. */
@@ -456,7 +456,7 @@ export function PortfolioControls({
                 const next = current.includes(method.id)
                   ? current.filter((id) => id !== method.id)
                   : [...current, method.id]
-                // Switching the last one off would leave nothing to average.
+                // Switching the last one off would leave nothing to take the median of.
                 if (next.length === 0) return
                 onMethodsChange(next)
               }}

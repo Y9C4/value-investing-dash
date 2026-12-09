@@ -44,6 +44,25 @@ export type Portfolio = {
 
 export type CmlPoint = { volatility: number; return: number }
 
+/** Return, volatility and Sharpe of a reference portfolio. */
+export type Reference = { return: number; volatility: number; sharpe: number }
+
+/**
+ * One out-of-sample check: the tangency fitted on the first `fit_years`, held
+ * fixed, and scored over the last `test_years` against 1/N and the index.
+ */
+export type Holdout = {
+  fit_years: number
+  test_years: number
+  test_start: string
+  test_end: string
+  /** Standard error of the held-out Sharpe over a window this short. */
+  sharpe_se: number | null
+  max_sharpe: Reference
+  equal_weight: Reference
+  market: Reference | null
+}
+
 export type FrontierResponse = {
   short_allowed: boolean
   n_portfolios: number
@@ -98,6 +117,23 @@ export type FrontierResponse = {
    * window, which is a data gap rather than something to invent a number for.
    */
   market?: { return: number; volatility: number; sharpe: number }
+  /**
+   * How far to trust `max_sharpe`. All optional and nullable: older cached
+   * solves and the nightly snapshot predate them, and each is withheld by the
+   * service when it cannot be computed honestly.
+   *
+   * `window_years` is the history the estimates were fitted on;
+   * `shrinkage_weight` the share of each mean pulled toward the average;
+   * `equal_weight` the 1/N portfolio under the same estimates; `sharpe_se` the
+   * sampling error of the in-sample Sharpe (Lo 2002), which excludes the
+   * optimism from fitting weights to the data they are scored on; `holdout`
+   * the out-of-sample check.
+   */
+  window_years?: number
+  shrinkage_weight?: number
+  equal_weight?: Reference | null
+  sharpe_se?: number | null
+  holdout?: Holdout | null
   max_sharpe: Portfolio
   min_volatility: Portfolio
   capital_market_line: CmlPoint[]

@@ -25,7 +25,6 @@ history.py
 insider_drift.py
 insiders.py
 news.py
-publish_studies.py
 short_interest.py
 skew_dolt.py
 text_model.py

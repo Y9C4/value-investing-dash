@@ -69,8 +69,9 @@ export default async function PortfolioPage({
         <p className="text-sm leading-relaxed text-muted-foreground">
           The curve below shows the highest expected return available at each
           level of volatility (the efficient frontier). It starts on the mix with
-          the best Sharpe ratio. Figures are estimated from three years of past
-          prices, so treat them as a guide, not a forecast.
+          the best Sharpe ratio. Expected returns are shrunk toward the average
+          and are not forecasts; the optimiser fits three years of past prices, so
+          its Sharpe ratio is optimistic by construction.
         </p>
       </div>
       <PortfolioBuilder

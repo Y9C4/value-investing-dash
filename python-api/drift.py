@@ -17,10 +17,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import psycopg
-import requests
 import yfinance as yf
 from pandas.tseries.holiday import USFederalHolidayCalendar
-from psycopg.rows import dict_row
 from scipy.optimize import brentq
 from scipy.stats import norm, spearmanr
 
@@ -307,7 +305,7 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
         attempts = list(pool.map(lambda c: _try_build(c, last_session, rate, ticker_client), cands))
     built = [r for r in attempts if r is not None]
     failed = len(attempts) - len(built)
-    # Yahoo's next report is known today: no session left before it closes the window, as the journal exits then.
+    # Yahoo's next report is known today: no session left before it closes the window.
     closed = {(r["ticker"], r["report_date"]) for r in built if add_sessions(r["next_report"], -1) <= r["entry_date"]}
     kept = [c for c in cands if (c["ticker"], c["report_date"]) not in closed]
     written = [r for r in built if (r["ticker"], r["report_date"]) not in closed]
@@ -357,187 +355,6 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
         "errors": failed,
         "duration_seconds": round(time.monotonic() - started, 1),
     }
-
-
-def _quote_leg(frame: pd.DataFrame, leg: dict, spot: float, rate: float, tau: float) -> dict | None:
-    """{bid, ask, mid, iv} for the leg's contract, or None when it is not listed or has no ask."""
-    hit = frame[(frame["strike"] - leg["strike"]).abs() < 1e-6]
-    if hit.empty:
-        return None
-    bid, ask = float(hit.iloc[0]["bid"]), float(hit.iloc[0]["ask"])
-    if not (ask > 0 and bid >= 0):
-        return None
-    mid = (bid + ask) / 2
-    return {"bid": bid, "ask": ask, "mid": mid, "iv": implied_vol(leg["type"], spot, leg["strike"], rate, tau, mid)}
-
-
-def _note_once(conn: psycopg.Connection, jid: int, notes: str | None, today: date, problem: str) -> None:
-    """Append `problem` to the row's notes unless an earlier day already did."""
-    if problem in (notes or ""):
-        return
-    with conn.cursor() as cur:
-        cur.execute("update drift.journal set notes = %s where id = %s",
-                    ("; ".join(x for x in (notes, f"{today}: {problem}") if x), jid))
-    conn.commit()
-
-
-def _settle(cur, jid: int, closed_on: date, spot: float, legs: list[dict], exit_legs: list[dict], reason: str) -> None:
-    pnl = 100 * sum(l["qty"] * (q["exit_price"] - l["entry_price"]) for l, q in zip(legs, exit_legs))
-    cur.execute(
-        "update drift.journal set status = 'closed', closed_on = %s, exit_spot = %s, exit_legs = %s::jsonb,"
-        " realized_pnl = %s, close_reason = %s where id = %s",
-        (closed_on, spot, json.dumps(exit_legs), pnl, reason, jid),
-    )
-
-
-def journal_mark(conn: psycopg.Connection, ticker_client=yf.Ticker, today: date | None = None) -> dict:
-    """Record today's quote of every open journal row and close the ones that reached their exit."""
-    today = today or datetime.now(ZoneInfo(NEW_YORK)).date()
-    rate = _short_rate(conn)
-    rows = dw.query(
-        conn,
-        "select j.id, j.ticker, j.expiry, j.legs, j.planned_exit, j.notes, j.next_report"
-        " from drift.journal j where j.status = 'open' order by j.ticker, j.id",
-    )
-    tickers: dict = {}
-    chains: dict = {}
-    counts = {"open": len(rows), "marked": 0, "closed": 0, "missing": 0, "errors": 0}
-    for jid, ticker, expiry, legs, planned_exit, notes, next_report in rows:
-        try:
-            if today >= expiry:
-                # The run is after the close, so on and after expiry the position settles at intrinsic value on the expiry-day close.
-                found = dw.query(conn, "select close from raw.daily_prices where ticker = %s and date = %s", (ticker, expiry))
-                if not found:
-                    counts["missing"] += 1
-                    _note_once(conn, jid, notes, today, f"waiting for the {expiry} close of {ticker}")
-                    continue
-                close = float(found[0][0])
-                exits = []
-                for l in legs:
-                    x = max(close - l["strike"], 0) if l["type"] == "C" else max(l["strike"] - close, 0)
-                    exits.append({"bid": x, "ask": x, "mid": x, "iv": None, "exit_price": x})
-                with conn.cursor() as cur:
-                    _settle(cur, jid, expiry, close, legs, exits, "expiry")
-                conn.commit()
-                counts["closed"] += 1
-                continue
-
-            if (ticker, expiry) not in chains:
-                try:
-                    tk = tickers.setdefault(ticker, ticker_client(ticker))
-                    chains[ticker, expiry] = tk.option_chain(expiry.isoformat())
-                except Exception:  # noqa: BLE001 - an unfetchable chain leaves its rows open, it does not fail the run
-                    chains[ticker, expiry] = None
-            chain = chains[ticker, expiry]
-            quotes = None
-            if chain is not None:
-                spot = float(chain.underlying["regularMarketPrice"])
-                tau = (expiry - today).days / 365
-                quotes = [_quote_leg(chain.calls if l["type"] == "C" else chain.puts, l, spot, rate, tau) for l in legs]
-            if quotes is None or None in quotes:
-                counts["missing"] += 1
-                _note_once(conn, jid, notes, today, f"no quote for {ticker} {expiry}")
-                continue
-
-            with conn.cursor() as cur:
-                cur.execute(
-                    "insert into drift.journal_marks (journal_id, date, spot, legs, value) values (%s, %s, %s, %s::jsonb, %s)"
-                    " on conflict (journal_id, date) do update set spot = excluded.spot, legs = excluded.legs, value = excluded.value",
-                    (jid, today, spot, json.dumps(quotes), sum(l["qty"] * q["mid"] for l, q in zip(legs, quotes))),
-                )
-                reason = ("planned_exit" if today >= planned_exit
-                          else "next_report" if next_report and today >= add_sessions(next_report, -1) else None)
-                if reason:
-                    # Closing sells what was bought at the bid and buys back what was sold at the ask.
-                    exits = [q | {"exit_price": q["bid"] if l["qty"] > 0 else q["ask"]} for l, q in zip(legs, quotes)]
-                    _settle(cur, jid, today, spot, legs, exits, reason)
-                    counts["closed"] += 1
-            conn.commit()
-            counts["marked"] += 1
-        except Exception:  # noqa: BLE001 - one bad row must not stop the rest
-            log.exception("journal row %s failed", jid)
-            conn.rollback()
-            counts["errors"] += 1
-    return counts
-
-
-def _insert_journal(cur, source: str, t: dict) -> int | None:
-    """The new row's id, or None when a paper row for the same ticker, report, structure, expiry and day exists."""
-    cur.execute(
-        "insert into drift.journal (source, ticker, report_date, side, structure, expiry, legs, contracts, opened_on,"
-        " entry_spot, planned_exit, expected_return, expected, entry_greeks, notes, anomaly, next_report)"
-        " values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s)"
-        + (" on conflict (ticker, report_date, structure, expiry, opened_on) where source = 'paper' do nothing"
-           if source == "paper" else "")
-        + " returning id",
-        (source, t["ticker"], t["report_date"], t["side"], t["structure"], t["expiry"], json.dumps(t["legs"]),
-         t.get("contracts", 1), t["opened_on"], t["entry_spot"], t["planned_exit"], t.get("expected_return"),
-         json.dumps(t["expected"]) if t.get("expected") else None,
-         json.dumps(t["entry_greeks"]) if t.get("entry_greeks") else None, t.get("notes"),
-         t.get("anomaly", "earnings-drift"), t.get("next_report")),
-    )
-    row = cur.fetchone()
-    return row[0] if row else None
-
-
-def journal_open(conn: psycopg.Connection, url: str) -> dict:
-    """Log the site's current recommendations as paper trades, once per ticker, structure, expiry and day."""
-    resp = requests.get(f"{url.rstrip('/')}/api/drift/recommendations", timeout=60)
-    resp.raise_for_status()
-    body = resp.json()
-    received = len(body["recommendations"])
-    if not body["fetched_at"]:
-        return {"received": received, "inserted": 0}
-    fetched = datetime.fromisoformat(body["fetched_at"])
-    latest = dw.query(conn, "select max(fetched_at) from drift.setups")[0][0]
-    if latest and fetched < latest:
-        # Guards against a snapshot older than the database's, whose prices would be logged as today's.
-        return {"received": received, "inserted": 0, "stale": True}
-    opened_on = fetched.astimezone(ZoneInfo(NEW_YORK)).date()
-    inserted = 0
-    with conn.cursor() as cur:
-        for r in body["recommendations"]:
-            inserted += _insert_journal(cur, "paper", r | {
-                "opened_on": opened_on,
-                "report_date": date.fromisoformat(r["report_date"]),
-                "expiry": date.fromisoformat(r["expiry"]),
-                "planned_exit": date.fromisoformat(r["planned_exit"]),
-                "next_report": date.fromisoformat(r["next_report"]),
-            }) is not None
-    conn.commit()
-    return {"received": received, "inserted": inserted}
-
-
-def journal_add(conn: psycopg.Connection, trade: dict) -> int:
-    """Insert a hand-entered trade and return its id; every real fill is its own trade."""
-    with conn.cursor() as cur:
-        cur.execute("select next_report from drift.setups where ticker = %s and report_date = %s",
-                    (trade["ticker"], trade["report_date"]))
-        found = cur.fetchone()
-        jid = _insert_journal(cur, "manual", trade | {"next_report": found[0] if found else None})
-    conn.commit()
-    return jid
-
-
-JOURNAL_COLUMNS = (
-    "id, source, ticker, report_date, side, structure, expiry, legs, contracts, opened_on, entry_spot, planned_exit,"
-    " expected_return, expected, entry_greeks, status, closed_on, exit_spot, exit_legs, realized_pnl, close_reason, notes,"
-    " anomaly"
-)
-
-
-def journal_rows(conn: psycopg.Connection, source: str) -> list[dict]:
-    """The journal rows of one source, newest first, in the columns of the public view."""
-    with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(f"select {JOURNAL_COLUMNS} from drift.journal where source = %s order by opened_on desc, id desc", (source,))
-        return cur.fetchall()
-
-
-def journal_marks_of(conn: psycopg.Connection, journal_id: int) -> list[dict]:
-    """One row's daily marks, oldest first."""
-    with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute("select journal_id, date, spot, legs, value from drift.journal_marks where journal_id = %s order by date", (journal_id,))
-        return cur.fetchall()
 
 
 def _pct(x) -> str:

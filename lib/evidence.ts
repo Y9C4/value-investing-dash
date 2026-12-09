@@ -6,7 +6,8 @@
  *
  * Two samples: development (Mar 2023 - Jan 2025), where every design choice
  * was made, and the holdout (May 2025 onward), untouched until the
- * specification was frozen and run once.
+ * specification was frozen. The aggregation rule was changed after the first
+ * holdout run, so the holdout has been looked at twice (`oldRule`).
  */
 
 import evidence from "@/app/research/_data/evidence.json"
@@ -35,11 +36,27 @@ export type SignalEvidence = {
   holdout: SampleStats
 }
 
+/** What the first run's mean rule scored, kept beside the live median rule. */
+export type OldRuleEvidence = {
+  id: string
+  label: string
+  development: Pick<SampleStats, "ic" | "t" | "hit" | "spread" | "spreadT" | "months">
+  holdout: Pick<SampleStats, "ic" | "t" | "hit" | "spread" | "spreadT" | "months">
+}
+
 export type Evidence = {
   generated: string
   target: string
   samples: Record<"Development" | "Holdout", { first: string; last: string }>
   signals: SignalEvidence[]
+  /**
+   * The mean-of-models rule the design and first holdout runs used, for the
+   * signals it feeds. `signals` holds the live median rule; these rows are not
+   * in it, so nothing that counts or looks up signals sees them.
+   */
+  oldRule: OldRuleEvidence[]
+  /** Share of stock-months marked low confidence under the live rule. */
+  lowConfidenceShare: Record<"development" | "holdout", number>
   monthly: ({ date: string; sample: "Development" | "Holdout" } & Record<
     string,
     { ic: number; spread: number } | string

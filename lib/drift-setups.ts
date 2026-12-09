@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { pooledPath } from "./drift-paths.ts"
-import { bsPrice, cautiousReturn, DEFAULTS, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { bsPrice, cautiousReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -67,6 +67,16 @@ export const latestRun = (setups: { fetched_at: string }[]) =>
 export const legsLabel = (legs: Leg[]) =>
   legs.map((l, i) => `${l.qty > 0 ? "buy" : "sell"} $${l.strike} ${l.type === "C" ? "call" : "put"}`.replace(/^./, (c) => (i ? c : c.toUpperCase()))).join(" · ")
 
+/** The implied volatility of the quote nearest the money, a stand-in for a stock's volatility. */
+export const atmIv = (spot: number, quotes: Quote[]) =>
+  quotes.reduce<Quote | null>((best, q) => (!best || Math.abs(q.strike - spot) < Math.abs(best.strike - spot) ? q : best), null)?.iv ?? null
+
+export const FLAG_INFO: Record<string, string> = {
+  "assignment risk": "A sold leg is already in the money, so it can be exercised against you early.",
+  "wide market": "A leg's bid-ask gap is over 10% of its mid price, so real fills may be worse than the model's.",
+  [EARNINGS_FLAG]: "The option outlives the next earnings report, so its implied volatility includes a jump premium for that report which the model does not price separately.",
+}
+
 export const daysLabel = (n: number) => `${n} day${n === 1 ? "" : "s"}`
 
 export type TradeKind = "any" | "option" | "debit" | "credit"
@@ -82,10 +92,11 @@ export type Choice = {
   cautiousReturn: number | null
 }
 
-/** "untradable" when there are candidates but every one fails liquidity or carries assignment risk; null when there are none. */
-export type Slot = Choice | "untradable" | null
+/** Why a kind has no recommended trade: no candidate is liquid enough, or the liquid ones carry assignment risk. */
+export type NoTrade = "thin quotes" | "assignment risk"
+export type Slot = Choice | NoTrade
 
-/** Engine assumptions for a stored setup: bears hedged, the stock's vol ratio else the flat default. */
+/** Engine assumptions for a stored setup: bears hedged, the stock's vol ratio else the single-name default. */
 export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: row.side === "bear", rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
 
 /** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
@@ -98,7 +109,7 @@ export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Rec
     TRADE_KINDS.map((kind) => {
       const ranked = candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind)
       const pick = pickRecommended(ranked)
-      if (!pick) return [kind, ranked.length ? "untradable" : null]
+      if (!pick) return [kind, ranked.some((c) => c.best.liquidity >= 40) ? "assignment risk" : "thin quotes"]
       const { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity } = pick.best
       const cautious = cautiousReturn(input.setup, pick, assumptions)
       return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity }, cautiousReturn: cautious }]

@@ -10,7 +10,7 @@ import { usePathname } from "next/navigation"
  */
 export default function NotFound() {
   const pathname = usePathname()
-  const ticker = pathname.match(/^\/stocks\/([^/]+)$/)?.[1]
+  const ticker = pathname.match(/^\/(?:stocks|anomalies\/earnings-drift)\/([^/]+)$/)?.[1]
 
   return (
     <div className="flex flex-col gap-4 px-6 py-12 lg:px-10">

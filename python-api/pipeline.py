@@ -15,7 +15,6 @@ valuations stage did in Python after a minute of bulk reads.
 from __future__ import annotations
 
 import logging
-import os
 import time
 from typing import Callable
 
@@ -101,12 +100,6 @@ def _refresh_warehouse() -> dict:
         isolated("drift", "drift", lambda: drift.refresh(conn))
         isolated("drift_setups", "drift setups", lambda: drift.snapshot_setups(conn))
         isolated("drift_calibration", "drift calibration", lambda: drift.refresh_calibration(conn))
-        isolated("journal_mark", "drift journal mark", lambda: drift.journal_mark(conn))
-        site = os.environ.get("DRIFT_SITE_URL")
-        if site:
-            isolated("journal_open", "drift journal open", lambda: drift.journal_open(conn, site))
-        else:
-            summary["journal_open"] = {"skipped": "DRIFT_SITE_URL is not set"}
     stocks = summary.get("stocks") or 0
     return {
         **summary,

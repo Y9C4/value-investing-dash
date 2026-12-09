@@ -1,11 +1,7 @@
 import { unstable_cache } from "next/cache"
-import { cache } from "react"
 
 import { toTodaySetup, type TodaySetup } from "@/lib/drift-setups"
-import { mergeJournal } from "@/lib/journal-merge"
-import { serviceRows } from "@/lib/journal-service"
-import { isDataPageEnabled } from "@/lib/market-data-service"
-import { selectAllRows, selectRows } from "@/lib/supabase"
+import { selectRows } from "@/lib/supabase"
 import { REVALIDATE_SECONDS, VALUATIONS_CACHE_TAG } from "@/lib/universe"
 
 /** Mean cumulative abnormal return (a fraction) of one surprise decile, `day` trading days from the report. */
@@ -162,84 +158,4 @@ export async function loadDriftRecent(): Promise<DriftRecent[]> {
       next
     )) ?? []
   )
-}
-
-export type JournalLeg = { type: "C" | "P"; strike: number; qty: 1 | -1; entry_price: number; entry_iv: number | null }
-
-/** A leg's quote; `exit_price` (bid if long, ask if short) is on exit legs only. */
-export type JournalQuote = { bid: number; ask: number; mid: number; iv: number | null; exit_price?: number }
-
-/** `expected` and `entry_greeks` are per share; `realized_pnl` is dollars per contract. */
-export type DriftJournalRow = {
-  id: number
-  source: "paper" | "manual"
-  ticker: string
-  report_date: string
-  side: "bull" | "bear"
-  structure: string
-  expiry: string
-  legs: JournalLeg[]
-  contracts: number
-  opened_on: string
-  entry_spot: number
-  planned_exit: string
-  /** The next report when the trade was logged; null for a manual row whose setup was not in the database. */
-  next_report: string | null
-  expected_return: number | null
-  expected: {
-    parts: { carry: number; cash: number; market: number; drift: number; costs: number }
-    greekParts: { delta: number; gamma: number; theta: number; vega: number; residual: number }
-    probProfit: number
-    p10: number
-    p50: number
-    p90: number
-  } | null
-  entry_greeks: { delta: number; gamma: number; theta: number; vega: number } | null
-  status: "open" | "closed"
-  closed_on: string | null
-  exit_spot: number | null
-  exit_legs: JournalQuote[] | null
-  realized_pnl: number | null
-  close_reason: string | null
-  notes: string | null
-  anomaly: string
-}
-
-/** `value` is the net mid per share: long legs minus short legs. */
-export type DriftJournalMark = { journal_id: number; date: string; spot: number | null; legs: JournalQuote[]; value: number | null }
-
-export type DriftCalibrationRow = { metric: "rv_iv_ratio" | "iv_change"; bucket: string; n: number; median: number | null; mean: number | null }
-
-// Manual rows are real fills: they never sit in the public view, only behind the local service when the data-page flag is on.
-const manualRows = cache(() => serviceRows<DriftJournalRow>("/drift/journal?source=manual"))
-
-/** Newest first; empty when Supabase is unconfigured or the view is missing. */
-export async function loadJournal(): Promise<DriftJournalRow[]> {
-  const [paper, manual] = await Promise.all([
-    selectAllRows<DriftJournalRow>("drift_journal", "select=*&order=opened_on.desc,id.desc", next),
-    manualRows(),
-  ])
-  return mergeJournal(paper ?? [], manual, isDataPageEnabled())
-}
-
-export async function loadJournalRow(id: number): Promise<DriftJournalRow | null> {
-  const paper = (await selectRows<DriftJournalRow>("drift_journal", `select=*&id=eq.${id}&limit=1`, next))?.[0]
-  return paper ?? (await manualRows()).find((r) => r.id === id) ?? null
-}
-
-/** One row's marks, oldest first. */
-export async function loadJournalMarks(id: number): Promise<DriftJournalMark[]> {
-  const paper = (await selectAllRows<DriftJournalMark>("drift_journal_marks", `select=*&journal_id=eq.${id}&order=date`, next)) ?? []
-  return paper.length ? paper : serviceRows<DriftJournalMark>(`/drift/journal/${id}/marks`)
-}
-
-/** The newest mark of every row that has one, for the list page. */
-export async function loadLatestMarks(): Promise<DriftJournalMark[]> {
-  const paper = (await selectAllRows<DriftJournalMark>("drift_journal_latest_marks", "select=*&order=journal_id", next)) ?? []
-  const manual = await Promise.all((await manualRows()).map(async (r) => (await serviceRows<DriftJournalMark>(`/drift/journal/${r.id}/marks`)).at(-1)))
-  return [...paper, ...manual.filter((m) => m !== undefined)]
-}
-
-export async function loadCalibration(): Promise<DriftCalibrationRow[]> {
-  return (await selectRows<DriftCalibrationRow>("drift_calibration", "select=*", next)) ?? []
 }
