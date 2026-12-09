@@ -11,12 +11,14 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import logging
 import os
 import re
 import sys
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -42,6 +44,15 @@ SUBMISSIONS = "https://data.sec.gov/submissions/"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
 # tickers whose filings sit partly under an earlier CIK (company_tickers.json only gives the current one)
 OLD_CIKS = {"XOM": [34088]}
+COMPANYFACTS = "https://data.sec.gov/api/xbrl/companyfacts/"
+COVER_FORMS = {"10-K", "10-K/A", "10-KT", "10-Q", "10-Q/A"}
+SHARES_RATE = 5  # the service's own cap, below the SEC's 10/s
+SHARES_SCALE = 100  # XBRL US DQC.US.0095: cover and balance-sheet counts further apart than this are a scaling error
+SHARES_MAX_AGE = 400  # days: an older count is no better than none
+SHARES_MISMATCH = 0.10  # price x count against Yahoo's market cap; logged, never corrected
+SPLITS = (2, 3, 4, 5, 10, 20, 1.5)  # ratios a new count may differ from the stored one by: split or reverse split
+SHARES_WINDOW = 130  # warehouse.spec.shares_window_days
+log = logging.getLogger(__name__)
 COLUMNS = ["ticker", "cik", "accession", "form", "filing_date", "acceptance_raw", "accepted_et",
            "items", "exhibit_type", "exhibit_file", "fetched_at", "status", "pick_version"]
 
@@ -251,6 +262,136 @@ def fetch(client: Client, tickers: list[str], ciks: dict[str, int], since: str, 
 def company_ciks(client: Client) -> dict[str, int]:
     js = get_json(client, "https://www.sec.gov/files/company_tickers.json")
     return {norm_ticker(v["ticker"]): v["cik_str"] for v in js.values()}
+
+
+def latest_count(facts: dict, ns: str, tag: str) -> tuple[float, str, str, int] | None:
+    """Newest dimensionless count (sum, end, filed, values) by (end, filed); values one filing reports for that end are classes and sum.
+
+    Not xbrl.first_filed, which keeps the earliest filing per period: right for restated revenue, wrong here."""
+    rows = [f for f in facts.get(ns, {}).get(tag, {}).get("units", {}).get("shares", [])
+            if f.get("form") in COVER_FORMS and f["val"] > 0]
+    if not rows:
+        return None
+    end, filed, accn = max((f["end"], f["filed"], f["accn"]) for f in rows)
+    vals = [f["val"] for f in rows if f["end"] == end and f["accn"] == accn]
+    return sum(vals), end, filed, len(vals)
+
+
+def cover_from_filing(text: str) -> tuple[float, str, int] | None:
+    """(sum, date, classes) of the cover counts in a filing's inline XBRL, for the newest date.
+
+    companyfacts leaves per-class (dimensional) facts out, so a multi-class filer's cover is read here.
+    Counts of other registrants in a combined filing (LegalEntityAxis) are not this company's shares.
+    shortcut: regex over `ix:nonFraction`, not an XBRL parser; an odd number format is skipped, upgrade if one matters."""
+    found = {}
+    for m in re.finditer(r'<ix:nonFraction\b([^>]*name="dei:EntityCommonStockSharesOutstanding"[^>]*)>(.*?)</ix:nonFraction>',
+                         text, re.S | re.I):
+        attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
+        digits = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", "", m.group(2)))
+        ctx = re.search(rf'<xbrli:context id="{re.escape(attrs.get("contextRef", ""))}"[^>]*>((?:(?!</xbrli:context>).)*)',
+                        text, re.S | re.I)
+        day = ctx and re.search(r"<xbrli:instant>([^<]+)</xbrli:instant>", ctx.group(1))
+        axes = ctx and tuple(re.findall(r'dimension="([^"]+)">([^<]+)<', ctx.group(1)))
+        if digits and day and all(axis != "dei:LegalEntityAxis" for axis, _ in axes):
+            found[day.group(1).strip(), axes] = float(digits) * 10 ** int(attrs.get("scale", 0))  # a fact can repeat
+    if not found:
+        return None
+    day = max(d for d, _ in found)
+    counts = [v for (d, _), v in found.items() if d == day]
+    return sum(counts), day, len(counts)
+
+
+def latest_filing(client: Client, cik: int) -> tuple[str, str, str] | None:
+    """(filing date, accession, primary document) of the newest 10-K or 10-Q."""
+    rec = get_json(client, f"{SUBMISSIONS}CIK{cik:010d}.json")["filings"]["recent"]
+    return max(((rec["filingDate"][i], rec["accessionNumber"][i], rec["primaryDocument"][i])
+                for i, form in enumerate(rec["form"]) if form in ("10-K", "10-Q")), default=None)
+
+
+def sec_shares(client: Client, cik: int) -> tuple[float, str, str, int] | None:
+    """(shares, as-of date, source, classes) from SEC filings; raises ValueError when the two counts disagree beyond a scaling error.
+
+    1. dei cover-page count: companyfacts, unless a newer 10-K/10-Q exists than the one it comes from (multi-class
+       filers tag dimensionally, so companyfacts holds nothing or an old stray): then that filing's own XBRL.
+    2. us-gaap balance-sheet count, dated at its filing, used only without a cover count."""
+    facts = get_json(client, f"{COMPANYFACTS}CIK{cik:010d}.json").get("facts", {})
+    cover = latest_count(facts, "dei", "EntityCommonStockSharesOutstanding")
+    filing = latest_filing(client, cik)
+    if filing and (not cover or filing[0] > cover[2]):
+        got = cover_from_filing(client.get(f"{ARCHIVES}{cik}/{filing[1].replace('-', '')}/{filing[2]}").text)
+        cover = (got[0], got[1], filing[0], got[2]) if got else cover
+    cover = cover and (cover[0], cover[1], "cover page", cover[3])
+    balance = latest_count(facts, "us-gaap", "CommonStockSharesOutstanding")
+    if cover and balance and not 1 / SHARES_SCALE <= cover[0] / balance[0] <= SHARES_SCALE:
+        raise ValueError(f"cover count {cover[0]:,.0f} and balance-sheet count {balance[0]:,.0f} are over {SHARES_SCALE}x apart")
+    return cover or (balance and (balance[0], balance[2], "balance sheet", balance[3]))
+
+
+def plausible(new: float, stored: float) -> bool:
+    """A count within SHARES_MISMATCH of the stored one, or a split ratio away (to 2%) from it."""
+    ratio = new / stored
+    return abs(ratio - 1) <= SHARES_MISMATCH or any(abs(ratio / s - 1) <= 0.02 or abs(ratio * s - 1) <= 0.02 for s in SPLITS)
+
+
+def fallback_shares(stale: dict[str, tuple[date, float] | None], vendor: dict[str, dict],
+                    today: date) -> tuple[list[tuple], list[str]]:
+    """(ticker, date, shares) rows and notes for tickers whose newest stored count (`stale`: date, shares; None if
+    none) is old.
+
+    SEC filings first; Yahoo's `info` counts only when SEC gave nothing. Any count that disagrees with the stored
+    one by more than 10% and not by a split is dropped (an unlisted class that converts at a ratio: ERIE, where
+    Yahoo's sharesOutstanding is Class A alone and impliedSharesOutstanding the total). A row is kept only if dated
+    after the stored one, so a Yahoo row is never overwritten and a rerun adds nothing. Flags are notes."""
+    rows, notes = [], []
+
+    def flag(msg):
+        notes.append(msg)
+        log.warning(msg)
+
+    try:
+        client = Client(limiter=Limiter(SHARES_RATE))
+        ciks = company_ciks(client)
+    except Exception as exc:  # noqa: BLE001 - SEC_USER_AGENT unset or SEC unreachable: Yahoo's counts only
+        log.warning("share counts without SEC: %s", exc)
+        client, ciks = None, {}
+    for ticker, newest in stale.items():
+        stored, stored_shares = newest or (None, None)
+        info, got = vendor.get(ticker) or {}, None
+        if client and (cik := ciks.get(norm_ticker(ticker))):
+            try:
+                got = sec_shares(client, cik)
+            except Exception as exc:  # noqa: BLE001 - one ticker must not stop the rest
+                flag(f"{ticker}: SEC share count unusable: {exc}")
+        if got and (today - date.fromisoformat(got[1])).days > SHARES_MAX_AGE:
+            flag(f"{ticker}: SEC count dated {got[1]} is over {SHARES_MAX_AGE} days old")
+            got = None
+        cands = [(got[0], date.fromisoformat(got[1]), f"SEC {got[2]}", got[3])] if got else []
+        cands += [(info[k], today, name, 1) for k, name in (("shares", "Yahoo info"), ("implied", "Yahoo impliedSharesOutstanding"))
+                  if info.get(k)]
+        pick = None
+        for cand in cands:
+            if stored_shares and not plausible(cand[0], stored_shares):
+                flag(f"{ticker}: {cand[2]} count disagrees with vendor by {cand[0] / stored_shares - 1:+.1%}, not written")
+            else:
+                pick = cand
+                break
+        if not pick:
+            flag(f"{ticker}: no usable share count from SEC or Yahoo")
+            continue
+        shares, as_of, source, classes = pick
+        if stored and as_of <= stored:
+            flag(f"{ticker}: {source} count dated {as_of} is not newer than the stored {stored}, skipped")
+            continue
+        if classes > 1:
+            flag(f"{ticker}: {classes} classes summed ({shares:,.0f}) and priced at this class: approximate")
+        if source.startswith("Yahoo imp"):
+            flag(f"{ticker}: Yahoo impliedSharesOutstanding used (includes convertibles)")
+        if info.get("cap") and info.get("price") and abs(shares * info["price"] / info["cap"] - 1) > SHARES_MISMATCH:
+            flag(f"{ticker}: {source} count x price is {shares * info['price'] / info['cap'] - 1:+.0%} against Yahoo's market cap")
+        if (today - as_of).days >= SHARES_WINDOW:
+            flag(f"{ticker}: count dated {as_of} is outside the {SHARES_WINDOW}-day window and will not value the stock")
+        rows.append((ticker, as_of, float(shares)))
+    return rows, notes
 
 
 def universe() -> list[str]:

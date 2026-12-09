@@ -11,6 +11,7 @@ import { PROFILE } from "@/lib/profile"
 import { GRAHAM_NOTE } from "@/lib/screen"
 import { DEFAULT_SIGNALS, SIGNAL_COMPONENTS, SIGNAL_EVIDENCE } from "@/lib/signals"
 import { cn } from "@/lib/utils"
+import { MIN_BETA_SESSIONS, SHARES_WINDOW_DAYS, STATEMENT_STALE_DAYS } from "@/lib/warehouse-spec"
 
 export const metadata = {
   title: "Methodology",
@@ -48,9 +49,9 @@ const ASSUMPTIONS = [
 const JUDGEMENT_CALLS = [
   "Value is marked Models disagree when too few of the models that apply to the stock solve (3 of 4; banks and insurers have no WACC, so both of their two), when the implied returns are more than 15 percentage points apart or more than 5 apart and wider than their middle value, or when one was capped. These cut-offs are our judgement; no study sets them.",
   "Earnings surprise counts only if reported in the last 100 days.",
-  "A beta needs at least 120 daily observations.",
-  "Share count is the 90-day median, to smooth out data errors.",
-  "Company accounts older than 440 days are treated as missing.",
+  `A beta needs at least ${MIN_BETA_SESSIONS} daily observations.`,
+  `Share count is the ${SHARES_WINDOW_DAYS}-day median, to smooth out data errors; a count is published only with each quarterly filing.`,
+  `Company accounts older than ${STATEMENT_STALE_DAYS} days are treated as missing.`,
   "A sector median (the margin the revenue model moves toward, the ROE residual income moves toward) needs at least 5 companies.",
 ]
 

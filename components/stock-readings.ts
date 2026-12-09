@@ -5,11 +5,11 @@
  * solves from (supabase/migrations/20261123000001_principled_spec.sql).
  */
 
+import { betaShortfall, noBetaReason, unsolvedReason } from "@/lib/reasons"
 import { SIGNAL_BAND_LABELS, type SignalBand } from "@/lib/signals"
 import {
   BAND_LABELS,
   requiredReturn,
-  type MethodId,
   type Stock,
   type ValuationBand,
   type ValuationMethod,
@@ -26,35 +26,18 @@ export const compositeQuintileLabel = (band: SignalBand) =>
     : `Composite ${SIGNAL_BAND_LABELS[band].replace("Q", "quintile ")}`
 
 const FINANCIAL = "Financial Services"
-const NO_KE = "No cost of equity: no beta measured (needs 120 of the last 252 sessions)"
 
 /** Why the stock has no WACC, in the order the warehouse rules it out; null when it has one. */
 export function noWaccReason(stock: Stock): string | null {
   if (stock.signals?.requiredReturnFirm != null) return null
   if (stock.sector === FINANCIAL) return "No WACC: not computed for financial firms, whose debt is operating capital"
-  if (stock.signals?.requiredReturnEquity == null) return "No WACC: no cost of equity, because no beta was measured"
+  if (stock.signals?.requiredReturnEquity == null) {
+    const short = betaShortfall(stock)
+    return `No WACC: no cost of equity, because no beta was measured${short ? `, ${short}` : ""}`
+  }
   if (stock.marketCap === null) return "No WACC: no market capitalisation to weight equity by"
   if (stock.discountRates?.costOfDebt == null) return "No WACC: cost of debt unmeasured (no interest expense reported)"
   return "No WACC: a capital-structure input is missing"
-}
-
-// The solver brackets the rate between long-run growth and 100% a year and
-// reports nothing outside it, so "above 100%" and "below growth" look alike.
-const UNBRACKETED = "Did not solve: no rate between long-run growth and 100% a year fits the price, or an input is missing"
-
-/** Why one model has no implied return, as far as the stored ratios can tell. */
-function unsolvedReason(stock: Stock, id: MethodId): string {
-  // Without a market cap there is no price for any model to solve against.
-  if (stock.marketCap === null) return "Did not solve: no market capitalisation (share count missing)"
-  if (id === "fcff" || id === "revenue") {
-    if (stock.fcfYield === null) return "Did not solve: no free cash flow figure"
-    if (id === "fcff" && stock.fcfYield <= 0) return "Did not solve: free cash flow is not positive"
-  }
-  if (id === "rim" && stock.pbRatio === null) return "Did not solve: book equity not positive or not reported"
-  if (id === "shareholderYield" && (stock.shareholderYield ?? 0) <= 0) {
-    return "Did not solve: no net cash returned to shareholders"
-  }
-  return UNBRACKETED
 }
 
 /** Why one model's row has no implied − required reading; null when it has one. */
@@ -63,7 +46,7 @@ export function missingReason(stock: Stock, method: ValuationMethod): string | n
     requiredReturn(stock, method.id) === null
       ? method.against === "wacc"
         ? noWaccReason(stock)
-        : NO_KE
+        : noBetaReason(stock)
       : null
   // A firm-level model on a financial firm is out by design, solved or not.
   if (noRequired && stock.sector === FINANCIAL) return noRequired
