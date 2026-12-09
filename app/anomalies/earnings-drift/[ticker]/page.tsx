@@ -1,4 +1,5 @@
 import Link from "next/link"
+import { notFound } from "next/navigation"
 
 import { Breadcrumbs } from "@/components/breadcrumbs"
 import { Info } from "@/components/info"
@@ -12,6 +13,7 @@ import { pooledPath } from "@/lib/drift-paths"
 import { toEngine } from "@/lib/drift-setups"
 import { ANOMALIES } from "@/lib/anomalies"
 import { formatSignedPct } from "@/lib/format"
+import { loadUniverse } from "@/lib/universe"
 
 // This route is the earnings-drift analyst.
 const drift = ANOMALIES.find((a) => a.id === "earnings-drift")!
@@ -31,6 +33,8 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
   const symbol = symbolOf((await params).ticker)
   const [setups, study, latest] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy(), loadLatestRun()])
   const setup = setups[0]
+  // A setup can outlive its stock's index membership, and the Today table still links to it.
+  if (!setup && !(await loadUniverse()).stocks.some((s) => s.ticker === symbol)) notFound()
   const stale = setup && setup.fetched_at !== latest
   const candles = setup ? await readStoredCloses(symbol) : null
   const input = setup && study ? toEngine(setup, study.curve) : null
