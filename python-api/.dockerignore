@@ -17,3 +17,19 @@ backtest
 # Research caches (GBs); the service reads only sp500_tickers.json.
 data/*
 !data/sp500_tickers.json
+
+# Research and study code. main.py never imports these (checked by tests/test_image_files.py).
+calendar_drift.py
+drift_revenue.py
+event_drift.py
+filing_drift.py
+history.py
+insider_drift.py
+insiders.py
+news.py
+publish_studies.py
+short_interest.py
+skew_dolt.py
+text_model.py
+valuation.py
+xbrl.py

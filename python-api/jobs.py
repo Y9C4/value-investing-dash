@@ -21,12 +21,13 @@ from psycopg.types.json import Jsonb
 import dw
 
 # The pipeline's stages, matching the check constraint in migration
-# 20261117000002. The refresh is recorded even though it fetches nothing: it is
+# 20261208000000. The refresh is recorded even though it fetches nothing: it is
 # what turns the fetched rows into the numbers the site shows.
 PRICES = "prices"
 FACTORS = "factor_returns"
 FUNDAMENTALS = "fundamentals"
 REFRESH = "refresh"
+IV_SURFACE = "iv_surface"  # not a freshness source on the site; read it to see whether the daily collector ran
 
 # Anything longer than this in `errors` is a stack trace's worth of noise in a
 # column meant to be read at a glance.

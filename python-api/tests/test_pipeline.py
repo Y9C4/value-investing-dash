@@ -65,9 +65,29 @@ def test_a_raising_stage_hides_the_exception_message(monkeypatch):
     assert "hunter2" not in str(res)
 
 
-def test_collect_iv_surface_reports_the_collector_exit_code(monkeypatch):
-    monkeypatch.setattr(pipeline.iv_surface, "main", lambda argv: 1)
-    res = pipeline.collect_iv_surface()
-    assert res["exit_code"] == 1 and res["failed"]
-    monkeypatch.setattr(pipeline.iv_surface, "main", lambda argv: 0)
-    assert not pipeline.collect_iv_surface()["failed"]
+def _collector(monkeypatch, *, exit_code, failed, rows, boom=False):
+    recorded = []
+    monkeypatch.setattr(jobs, "record", lambda job, res: recorded.append((job, jobs.status_of(res), res)))
+
+    def run(argv):
+        if boom:
+            raise RuntimeError("host=db.internal")
+        return {"exit_code": exit_code, "tickers_requested": 10, "tickers_failed": failed,
+                "rows_fetched": rows, "rows_upserted": rows, "duration_seconds": 1.0}
+
+    monkeypatch.setattr(pipeline.iv_surface, "run", run)
+    return pipeline.collect_iv_surface(), recorded
+
+
+def test_collect_iv_surface_records_each_run_and_reports_failure(monkeypatch):
+    res, rec = _collector(monkeypatch, exit_code=0, failed=["NWS"], rows=9)  # usual no-quote tickers: still succeeded
+    assert not res["failed"] and rec[0][:2] == (jobs.IV_SURFACE, "succeeded")
+
+    res, rec = _collector(monkeypatch, exit_code=1, failed=["A", "B", "C"], rows=7)
+    assert res["failed"] and rec[0][1] == "partial"
+
+    res, rec = _collector(monkeypatch, exit_code=1, failed=["A"] * 10, rows=0)
+    assert res["failed"] and rec[0][1] == "failed"
+
+    res, rec = _collector(monkeypatch, exit_code=0, failed=[], rows=0, boom=True)
+    assert res["failed"] and rec[0][1] == "failed" and "db.internal" not in str(res)

@@ -62,9 +62,17 @@ def prices(full: bool = False) -> dict:
 def collect_iv_surface() -> dict:
     """Daily option-skew rows for drift.iv_surface_daily. Not in everything(): Yahoo fetches take minutes
     and a slow collector must not delay the margin job, so it has its own endpoint and scheduler job."""
-    started = time.monotonic()
-    code = iv_surface.main([])
-    return {"exit_code": code, "failed": code != 0, "duration_seconds": round(time.monotonic() - started, 1)}
+
+    def run() -> dict:
+        res = iv_surface.run([])
+        # A handful of tickers never have quotes (NWS, TECH), so only a run past the collector's own 10%
+        # threshold lists them as failures; otherwise every day would read "partial".
+        n = len(res["tickers_failed"])
+        return {**res, "tickers_failed": res["tickers_failed"] if res["exit_code"] else [],
+                "notes": [f"{n} of {res['tickers_requested']} tickers had no usable quotes"]}
+
+    res = _recorded(jobs.IV_SURFACE, run)
+    return {**res, "failed": res["failed"] or res.get("exit_code", 0) != 0}
 
 
 def factor_returns() -> dict:

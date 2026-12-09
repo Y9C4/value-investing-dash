@@ -96,7 +96,7 @@ def fake_client(bad=(), spot=SPOT):
 def test_collect_counts_failures_and_picks_expiry(monkeypatch):
     monkeypatch.setattr(iv.time, "sleep", lambda s: None)
     rows, failed = iv.collect(["A", "B", "C"], RATE, fake_client(bad={"B"}))
-    assert failed == 1 and [r["ticker"] for r in rows] == ["A", "C"]
+    assert failed == ["B"] and [r["ticker"] for r in rows] == ["A", "C"]
     assert all(r["expiry"] == date(2027, 1, 3) for r in rows)
 
 
@@ -125,7 +125,7 @@ def test_yahoo_calls_retry_with_backoff_then_fail(monkeypatch):
     assert len(tries) == 4 and sleeps == [1, 2]  # three tries on the first chain, then the expiry chain
     tries.clear()
     always = SimpleNamespace(options=inner.options, option_chain=lambda e: tries.append(e) or 1 / 0)
-    assert iv.collect(["A"], RATE, lambda t: always) == ([], 1) and len(tries) == 3
+    assert iv.collect(["A"], RATE, lambda t: always) == ([], ["A"]) and len(tries) == 3
 
 
 def test_exit_code_partial_over_ten_percent():

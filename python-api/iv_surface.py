@@ -114,8 +114,8 @@ def fetch_row(ticker: str, rate: float, client=yf.Ticker) -> dict:
     return row
 
 
-def collect(tickers: list[str], rate: float, client=yf.Ticker) -> tuple[list[dict], int]:
-    """(rows, failed ticker count); a failing ticker is logged, never fatal."""
+def collect(tickers: list[str], rate: float, client=yf.Ticker) -> tuple[list[dict], list[str]]:
+    """(rows, failed tickers); a failing ticker is logged, never fatal."""
     def one(t):
         try:
             return fetch_row(t, rate, client)
@@ -126,7 +126,7 @@ def collect(tickers: list[str], rate: float, client=yf.Ticker) -> tuple[list[dic
     with ThreadPoolExecutor(max_workers=drift.SETUP_WORKERS) as pool:
         results = list(pool.map(one, tickers))
     rows = [r for r in results if r is not None]
-    return rows, len(results) - len(rows)
+    return rows, [t for t, r in zip(tickers, results) if r is None]
 
 
 def write(conn, rows: list[dict]) -> None:
@@ -140,7 +140,9 @@ def exit_code(failed: int, total: int) -> int:
     return 1 if total == 0 or failed / total > MAX_FAIL else 0
 
 
-def main(argv: list[str] | None = None, client=yf.Ticker) -> int:
+def run(argv: list[str] | None = None, client=yf.Ticker) -> dict:
+    """One collection. Shaped for jobs.record, plus exit_code (0, or 1 when partial)."""
+    started = time.monotonic()
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--tickers")
@@ -157,8 +159,19 @@ def main(argv: list[str] | None = None, client=yf.Ticker) -> int:
     elif rows:
         with closing(dw.connect()) as conn:
             write(conn, rows)
-    print(f"{len(rows)} rows, {failed} failed of {len(tickers)}, rate {rate:.4f}", file=sys.stderr)
-    return exit_code(failed, len(tickers))
+    print(f"{len(rows)} rows, {len(failed)} failed of {len(tickers)}, rate {rate:.4f}", file=sys.stderr)
+    return {
+        "exit_code": exit_code(len(failed), len(tickers)),
+        "tickers_requested": len(tickers),
+        "tickers_failed": failed,
+        "rows_fetched": len(rows),
+        "rows_upserted": 0 if a.dry_run else len(rows),
+        "duration_seconds": round(time.monotonic() - started, 1),
+    }
+
+
+def main(argv: list[str] | None = None, client=yf.Ticker) -> int:
+    return run(argv, client)["exit_code"]
 
 
 if __name__ == "__main__":

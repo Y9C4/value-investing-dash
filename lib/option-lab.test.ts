@@ -156,7 +156,7 @@ test("search ranks candidates and covers singles and verticals", () => {
   for (const c of found) assert.ok(c.best.optimal && c.curve.includes(c.best))
 })
 
-test("timing: 200 setups x 8 expiries search in under 3 seconds (8 on CI)", () => {
+test("timing: 200 setups x 8 expiries search in under 3 seconds, scaled to the machine", () => {
   const expiries = ["2026-12-18", "2027-01-15", "2027-02-19", "2027-03-19", "2027-04-16", "2027-06-18", "2027-09-17", "2027-12-17"]
   const strikes = Array.from({ length: 25 }, (_, i) => 70 + 2.5 * i)
   const quotes: Quote[] = []
@@ -171,14 +171,19 @@ test("timing: 200 setups x 8 expiries search in under 3 seconds (8 on CI)", () =
   }
   const curve = flat.map((_, d) => 0.0015 * d)
   const setups = Array.from({ length: 200 }, (_, i) => setup({ curve, side: i % 2 ? "bear" : "bull" }))
+  // A fixed workload that took 445 ms on the dev laptop; a slower runner gets a proportionally larger budget.
+  const calibrationStart = performance.now()
+  let sink = 0
+  for (let i = 1; i <= 3e7; i++) sink += Math.sqrt(i) % 7
+  const slowdown = Math.max(1, (performance.now() - calibrationStart) / 445)
+  assert.ok(sink > 0)
   const start = performance.now()
   let candidates = 0
   for (const s of setups) candidates += search(s, quotes).candidates.length
   const ms = performance.now() - start
   console.log(`option-lab search: ${setups.length} setups, ${candidates} candidates, ${ms.toFixed(0)} ms`)
   assert.ok(candidates > 0)
-  // shared CI runners are about 2x slower than a laptop
-  assert.ok(ms < (process.env.CI ? 8000 : 3000))
+  assert.ok(ms < 3000 * slowdown, `${ms.toFixed(0)} ms against a ${(3000 * slowdown).toFixed(0)} ms budget`)
 })
 
 test("a quantile never reports a loss beyond the cost", () => {
