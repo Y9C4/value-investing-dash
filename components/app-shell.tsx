@@ -2,7 +2,6 @@
 
 import { Fragment } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
 import {
   RiDashboardLine,
   RiFilter3Line,
@@ -15,6 +14,7 @@ import {
 import { ProfileLinks } from "@/components/profile-links"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { PROFILE } from "@/lib/profile"
+import { useRoutePath } from "@/lib/use-route-path"
 import { cn } from "@/lib/utils"
 
 const NAV = [
@@ -51,7 +51,7 @@ export function AppShell({
   contextBar?: React.ReactNode
   showDataLink?: boolean
 }) {
-  const pathname = usePathname()
+  const pathname = useRoutePath()
 
   return (
     <div className="flex min-h-full flex-col lg:flex-row print:block">

@@ -1,6 +1,6 @@
 "use client"
 
-import { usePathname } from "next/navigation"
+import { useRoutePath } from "@/lib/use-route-path"
 
 /**
  * The current page's name, as the leading field of the context strip and the
@@ -32,7 +32,7 @@ function labelFor(pathname: string): string {
 }
 
 export function PageLabel() {
-  const pathname = usePathname()
+  const pathname = useRoutePath()
 
   return (
     <h1 className="font-heading text-base leading-none whitespace-nowrap">
