@@ -28,6 +28,8 @@ function labelFor(pathname: string): string {
 
   if (pathname.startsWith("/research/")) return "Backtest notebook"
 
+  if (pathname === "/anomalies" || pathname.startsWith("/anomalies/")) return "Anomalies"
+
   return "Value Investing Dash"
 }
 
