@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { betaShortfall, noBetaReason, unsolvedReason } from "./reasons.ts"
+import { betaShortfall, noModelCause, noBetaReason, unsolvedReason } from "./reasons.ts"
 
 const stock = (over: Record<string, unknown> = {}) =>
   ({
@@ -53,4 +53,15 @@ test("share-count and statement reasons quote the spec's windows", () => {
   assert.match(unsolvedReason(stock({ marketCap: null }), "rim"), /no share count dated in the last 130 days/)
   const bare = stock({ revenueBn: null, fcfYield: null, pbRatio: null })
   assert.match(unsolvedReason(bare, "rim"), /no annual financial statement from the last 440 days/)
+})
+
+test("a stock with no model names the missing data, and one that merely fails to fit the price does not", () => {
+  assert.match(noModelCause(stock({ marketCap: null }))!, /no market capitalisation/)
+  assert.match(
+    noModelCause(stock({ revenueBn: null, fcfYield: null, pbRatio: null }))!,
+    /no annual financial statement from the last 440 days/
+  )
+  assert.equal(noModelCause(stock()), null)
+  assert.match(noModelCause(stock({ fcfYield: null, shareholderYield: 0, cashFlowReported: false }))!, /^3 of the 4 models are missing figures/)
+  assert.equal(noModelCause(stock({ fcfYield: null, pbRatio: null, shareholderYield: 0, cashFlowReported: false })), "the figures the four models read are missing")
 })

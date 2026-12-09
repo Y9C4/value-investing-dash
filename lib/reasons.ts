@@ -48,3 +48,19 @@ export function unsolvedReason(stock: Stock, id: MethodId): string {
   }
   return UNBRACKETED
 }
+
+const MODEL_IDS = ["fcff", "rim", "revenue", "shareholderYield"] as const
+
+/** Why a stock with no model at all has none, as a clause; null when the price alone is the obstacle. */
+export function noModelCause(stock: Stock): string | null {
+  if (stock.marketCap === null) {
+    return `it has no market capitalisation (no share count dated in the last ${SHARES_WINDOW_DAYS} days), so no model can be solved`
+  }
+  if (stock.revenueBn === null && stock.fcfYield === null && stock.pbRatio === null) {
+    return `it has no annual financial statement from the last ${STATEMENT_STALE_DAYS} days, so no model can be solved`
+  }
+  const missing = MODEL_IDS.filter((id) => unsolvedReason(stock, id) !== UNBRACKETED).length
+  if (missing === MODEL_IDS.length) return "the figures the four models read are missing"
+  if (missing > 0) return `${missing} of the 4 models are missing figures they need, and the rest do not fit the price`
+  return null
+}

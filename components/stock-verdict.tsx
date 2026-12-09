@@ -1,4 +1,5 @@
 import { missingReason } from "@/components/stock-readings"
+import { noModelCause } from "@/lib/reasons"
 import { formatMarketCap, formatPct, formatPp, formatSharePrice } from "@/lib/format"
 import { confidenceNotes } from "@/lib/aggregate"
 import { histogram, median } from "@/lib/rank"
@@ -247,7 +248,7 @@ export function StockVerdict({
           <>
             {stock.ticker} has no value rank:{" "}
             {solved.length === 0
-              ? "none of the four reverse-DCF models can be solved at this price."
+              ? `${noModelCause(stock) ?? "none of the four reverse-DCF models can be solved at this price"}.`
               : "the models that solve have no required return to compare against."}
           </>
         ) : (
@@ -264,7 +265,9 @@ export function StockVerdict({
             ? `Median of ${counted.length} ${counted.length === 1 ? "model" : "models"}: ${counted.map((m) => m.label).join(", ")}.`
             : solved.length > 0
               ? `${solved.length === 1 ? "One model solves" : `${solved.length} models solve`}, but none has a required return: ${lowerFirst(missingReason(stock, solved[0]) ?? "")}.`
-              : "No reverse-DCF model can be solved at this price."}
+              : noModelCause(stock)
+                ? "No reverse-DCF model can be solved: the reasons are listed below."
+                : "No reverse-DCF model can be solved at this price."}
         </p>
       </div>
       <div className="min-w-0 xl:order-first">{chart}</div>

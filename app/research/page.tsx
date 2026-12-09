@@ -48,7 +48,7 @@ const NOTEBOOKS = [
     slug: "backtest",
     data: backtestNotebook,
     blurb:
-      "The study used to design the model: the four reverse-DCF models against simple ratios, growth assumptions, the required-return benchmark, and the other signals we considered.",
+      "The study used to design the model: the four reverse-DCF models against simple ratios, growth assumptions, the required-return benchmark, and the other signals we considered. It combines the four models by their plain mean, the rule the site used before it switched to the median.",
   },
 ]
 
