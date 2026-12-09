@@ -6,6 +6,7 @@ import "./globals.css";
 import { AppShell } from "@/components/app-shell";
 import { MarketContext } from "@/components/market-context";
 import { isDataPageEnabled } from "@/lib/market-data-service";
+import { SITE_URL } from "@/lib/site-url";
 import { loadUniverse } from "@/lib/universe";
 import { cn } from "@/lib/utils";
 
@@ -42,14 +43,8 @@ const DESCRIPTION =
   "See which S&P 500 stocks look cheap for their risk, check how well that ranking has worked, and build a portfolio from your picks.";
 
 export const metadata: Metadata = {
-  // Absolute URLs for the share card. Vercel injects the deployment host, so
-  // preview builds advertise themselves rather than production.
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL ??
-      (process.env.VERCEL_PROJECT_PRODUCTION_URL
-        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-        : "http://localhost:3000")
-  ),
+  // Absolute URLs for the share card.
+  metadataBase: new URL(SITE_URL),
   title: { default: TITLE, template: "%s · Value Investing Dash" },
   description: DESCRIPTION,
   openGraph: {
