@@ -156,6 +156,10 @@ export type Stock = {
   discountRates?: DiscountRates
   /** The tested signal (lib/signals.ts). Absent on a stock with no data. */
   signals?: StockSignals
+  /** Sessions with both a stock and a market return, for the beta; null when none. Absent on the sample. */
+  betaObservations?: number | null
+  /** False when the statement has no dividends or share-issuance line, so shareholder yield is a filler zero. Absent on the sample. */
+  cashFlowReported?: boolean
 } & StockRatios
 
 /**

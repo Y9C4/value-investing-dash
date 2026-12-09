@@ -50,7 +50,8 @@ SHARES_RATE = 5  # the service's own cap, below the SEC's 10/s
 SHARES_SCALE = 100  # XBRL US DQC.US.0095: cover and balance-sheet counts further apart than this are a scaling error
 SHARES_MAX_AGE = 400  # days: an older count is no better than none
 SHARES_MISMATCH = 0.10  # price x count against Yahoo's market cap; logged, never corrected
-SHARES_WINDOW = 90  # warehouse.spec.shares_window_days
+SPLITS = (2, 3, 4, 5, 10, 20, 1.5)  # ratios a new count may differ from the stored one by: split or reverse split
+SHARES_WINDOW = 130  # warehouse.spec.shares_window_days
 log = logging.getLogger(__name__)
 COLUMNS = ["ticker", "cik", "accession", "form", "filing_date", "acceptance_raw", "accepted_et",
            "items", "exhibit_type", "exhibit_file", "fetched_at", "status", "pick_version"]
@@ -326,11 +327,21 @@ def sec_shares(client: Client, cik: int) -> tuple[float, str, str, int] | None:
     return cover or (balance and (balance[0], balance[2], "balance sheet", balance[3]))
 
 
-def fallback_shares(stale: dict[str, date | None], vendor: dict[str, dict], today: date) -> tuple[list[tuple], list[str]]:
-    """(ticker, date, shares) rows and notes for tickers whose newest stored count (`stale`, None if none) is old.
+def plausible(new: float, stored: float) -> bool:
+    """A count within SHARES_MISMATCH of the stored one, or a split ratio away (to 2%) from it."""
+    ratio = new / stored
+    return abs(ratio - 1) <= SHARES_MISMATCH or any(abs(ratio / s - 1) <= 0.02 or abs(ratio * s - 1) <= 0.02 for s in SPLITS)
 
-    SEC filings first; Yahoo's `info` counts only when SEC gave nothing. A row is kept only if dated after the
-    stored one, so a Yahoo row is never overwritten and a rerun adds nothing. Flags are notes, never corrections."""
+
+def fallback_shares(stale: dict[str, tuple[date, float] | None], vendor: dict[str, dict],
+                    today: date) -> tuple[list[tuple], list[str]]:
+    """(ticker, date, shares) rows and notes for tickers whose newest stored count (`stale`: date, shares; None if
+    none) is old.
+
+    SEC filings first; Yahoo's `info` counts only when SEC gave nothing. Any count that disagrees with the stored
+    one by more than 10% and not by a split is dropped (an unlisted class that converts at a ratio: ERIE, where
+    Yahoo's sharesOutstanding is Class A alone and impliedSharesOutstanding the total). A row is kept only if dated
+    after the stored one, so a Yahoo row is never overwritten and a rerun adds nothing. Flags are notes."""
     rows, notes = [], []
 
     def flag(msg):
@@ -343,7 +354,8 @@ def fallback_shares(stale: dict[str, date | None], vendor: dict[str, dict], toda
     except Exception as exc:  # noqa: BLE001 - SEC_USER_AGENT unset or SEC unreachable: Yahoo's counts only
         log.warning("share counts without SEC: %s", exc)
         client, ciks = None, {}
-    for ticker, stored in stale.items():
+    for ticker, newest in stale.items():
+        stored, stored_shares = newest or (None, None)
         info, got = vendor.get(ticker) or {}, None
         if client and (cik := ciks.get(norm_ticker(ticker))):
             try:
@@ -353,13 +365,20 @@ def fallback_shares(stale: dict[str, date | None], vendor: dict[str, dict], toda
         if got and (today - date.fromisoformat(got[1])).days > SHARES_MAX_AGE:
             flag(f"{ticker}: SEC count dated {got[1]} is over {SHARES_MAX_AGE} days old")
             got = None
-        if got:
-            shares, as_of, source, classes = got[0], date.fromisoformat(got[1]), f"SEC {got[2]}", got[3]
-        elif shares := info.get("shares") or info.get("implied"):
-            as_of, source, classes = today, "Yahoo info" if info.get("shares") else "Yahoo impliedSharesOutstanding", 1
-        else:
-            flag(f"{ticker}: no share count from SEC or Yahoo")
+        cands = [(got[0], date.fromisoformat(got[1]), f"SEC {got[2]}", got[3])] if got else []
+        cands += [(info[k], today, name, 1) for k, name in (("shares", "Yahoo info"), ("implied", "Yahoo impliedSharesOutstanding"))
+                  if info.get(k)]
+        pick = None
+        for cand in cands:
+            if stored_shares and not plausible(cand[0], stored_shares):
+                flag(f"{ticker}: {cand[2]} count disagrees with vendor by {cand[0] / stored_shares - 1:+.1%}, not written")
+            else:
+                pick = cand
+                break
+        if not pick:
+            flag(f"{ticker}: no usable share count from SEC or Yahoo")
             continue
+        shares, as_of, source, classes = pick
         if stored and as_of <= stored:
             flag(f"{ticker}: {source} count dated {as_of} is not newer than the stored {stored}, skipped")
             continue

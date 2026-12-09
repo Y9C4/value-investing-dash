@@ -56,8 +56,12 @@ RETRY_BACKOFF_SECONDS = 2.0
 PRICE_CHUNK_SIZE = 50
 # Yahoo pages earnings dates; 40 reaches back about ten years.
 EARNINGS_DATES_LIMIT = 40
-# A newest stored share count older than this gets an SEC (then Yahoo info) count; the warehouse reads 90 days.
+# A newest stored share count older than this gets an SEC (then Yahoo info) count; the warehouse reads 130 days.
 STALE_SHARES_DAYS = 60
+# Second pass over what Yahoo throttled: a pause, two workers, and a hard cap on the time it may add.
+RETRY_PAUSE_SECONDS = 30
+RETRY_MAX_SECONDS = 300
+RETRY_WORKERS = 2
 
 
 def _result(
@@ -427,11 +431,42 @@ def _fetch_company(symbol: str) -> dict:
     return result
 
 
-def fundamentals(tickers: list[str] | None = None) -> dict:
+def _throttled(res: dict) -> bool:
+    """Yahoo's throttling shows as a rate-limit message, or as an empty statement pull."""
+    text = " ".join([res["error"] or "", *res["warnings"]])
+    return any(marker in text for marker in ("Too Many Requests", "RateLimit", "no annual statements returned"))
+
+
+def _retry_throttled(results: list[dict], fetch, sleep=time.sleep, clock=time.monotonic) -> tuple[list[dict], int, int]:
+    """Fetch the throttled tickers once more, after a pause and slower; (results, throttled, recovered).
+
+    Anything not done within RETRY_MAX_SECONDS keeps its first result."""
+    todo = [r["ticker"] for r in results if _throttled(r)]
+    if not todo:
+        return results, 0, 0
+    deadline = clock() + RETRY_MAX_SECONDS
+    sleep(RETRY_PAUSE_SECONDS)
+
+    def again(ticker):
+        return None if clock() > deadline else fetch(ticker)
+
+    with ThreadPoolExecutor(max_workers=RETRY_WORKERS) as pool:
+        second = dict(zip(todo, pool.map(again, todo)))
+    recovered = sum(1 for res in second.values() if res is not None and not _throttled(res))
+
+    def best(res):
+        new = second.get(res["ticker"])
+        return new if new is not None and not new["error"] else res
+
+    return [best(r) for r in results], len(todo), recovered
+
+
+def fundamentals(tickers: list[str] | None = None, fetch=_fetch_company) -> dict:
     """Statements, share counts, earnings dates and profiles for the universe.
 
     Threaded: serially ~28 minutes, at 8 workers a few. A ticker that fails
-    keeps whatever an earlier pull stored, since nothing here deletes.
+    keeps whatever an earlier pull stored, since nothing here deletes. Tickers
+    Yahoo throttled get one slower second pass.
     """
     started = time.monotonic()
     universe = tickers or membership.tickers()
@@ -445,19 +480,23 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
     notes: list[str] = []
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        for res in pool.map(_fetch_company, universe):
-            if res["error"]:
-                failed.append(res["ticker"])
-                errors.append(f"{res['ticker']}: {res['error']}")
-                continue
-            items.extend(res["items"])
-            shares.extend(res["shares"])
-            earnings.extend(res["earnings"])
-            vendor[res["ticker"]] = res["vendor"]
-            if res["profile"]:
-                profiles.append(res["profile"])
-            if res["warnings"]:
-                errors.append(f"{res['ticker']}: " + "; ".join(res["warnings"]))
+        results = list(pool.map(fetch, universe))
+    results, throttled, recovered = _retry_throttled(results, fetch)
+    if throttled:
+        notes.append(f"Yahoo throttled {throttled} tickers; a second pass recovered {recovered}")
+    for res in results:
+        if res["error"]:
+            failed.append(res["ticker"])
+            errors.append(f"{res['ticker']}: {res['error']}")
+            continue
+        items.extend(res["items"])
+        shares.extend(res["shares"])
+        earnings.extend(res["earnings"])
+        vendor[res["ticker"]] = res["vendor"]
+        if res["profile"]:
+            profiles.append(res["profile"])
+        if res["warnings"]:
+            errors.append(f"{res['ticker']}: " + "; ".join(res["warnings"]))
 
     with dw.connect() as conn:
         upserted = dw.upsert(
@@ -468,7 +507,9 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
         upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
                               ["ticker", "date"], shares)
         today = date.today()
-        latest = dict(conn.execute("select ticker, max(date) from raw.shares_outstanding group by ticker").fetchall())
+        latest = {t: (d, n) for t, d, n in conn.execute(
+            "select distinct on (ticker) ticker, date, shares from raw.shares_outstanding order by ticker, date desc"
+        ).fetchall()}
         upserted += dw.upsert(conn, "raw.earnings",
                               ["ticker", "report_date", "eps_estimate", "reported_eps"],
                               ["ticker", "report_date"], earnings)
@@ -479,9 +520,11 @@ def fundamentals(tickers: list[str] | None = None) -> dict:
 
     # Yahoo's share history stops for some tickers: fill from SEC filings, then Yahoo's current info. The week's
     # statements are committed first, so the slow SEC calls cannot roll them back.
-    stale = {t: latest.get(t) for t in universe if latest.get(t, date.min) < today - timedelta(days=STALE_SHARES_DAYS)}
+    stale = {t: latest.get(t) for t in universe
+             if latest.get(t, (date.min, 0))[0] < today - timedelta(days=STALE_SHARES_DAYS)}
     try:
-        filled, notes = edgar.fallback_shares(stale, vendor, today)
+        filled, fill_notes = edgar.fallback_shares(stale, vendor, today)
+        notes += fill_notes
     except Exception as exc:  # noqa: BLE001
         filled = []
         errors.append(f"share-count fill: {type(exc).__name__}: {exc}")

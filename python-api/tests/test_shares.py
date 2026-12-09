@@ -79,7 +79,7 @@ def ua(monkeypatch):
 
 def test_yahoo_info_fills_when_sec_has_nothing(monkeypatch, ua):
     monkeypatch.setattr(edgar, "sec_shares", lambda c, cik: None)
-    rows, notes = edgar.fallback_shares({"AAA": None, "BBB": date(2026, 5, 1)},
+    rows, notes = edgar.fallback_shares({"AAA": None, "BBB": (date(2026, 5, 1), 3e8)},
                                         {"AAA": {"shares": 7e8, "implied": 9e8}, "BBB": {"implied": 3e8}}, TODAY)
     assert rows == [("AAA", TODAY, 7e8), ("BBB", TODAY, 3e8)]
     assert any("impliedSharesOutstanding" in n for n in notes)
@@ -87,12 +87,12 @@ def test_yahoo_info_fills_when_sec_has_nothing(monkeypatch, ua):
 
 def test_sec_count_is_dated_at_the_cover_and_never_overwrites_or_repeats_a_stored_row(monkeypatch, ua):
     monkeypatch.setattr(edgar, "sec_shares", lambda c, cik: (5e8, "2026-11-30", "cover page", 1))
-    rows, _ = edgar.fallback_shares({"AAA": date(2026, 8, 28)}, {"AAA": {"shares": 9e8}}, TODAY)
+    rows, _ = edgar.fallback_shares({"AAA": (date(2026, 8, 28), 5e8)}, {"AAA": {"shares": 9e8}}, TODAY)
     assert rows == [("AAA", date(2026, 11, 30), 5e8)]  # SEC beats Yahoo's info
-    rows, notes = edgar.fallback_shares({"AAA": date(2026, 11, 30)}, {}, TODAY)
+    rows, notes = edgar.fallback_shares({"AAA": (date(2026, 11, 30), 5e8)}, {}, TODAY)
     assert rows == [] and "not newer" in notes[0]
     monkeypatch.setattr(edgar, "sec_shares", lambda c, cik: (2.4e10, "2026-08-21", "cover page", 1))
-    assert edgar.fallback_shares({"AAA": date(2026, 8, 28)}, {"AAA": {"shares": 9e8}}, TODAY)[0] == []
+    assert edgar.fallback_shares({"AAA": (date(2026, 8, 28), 2.4e10)}, {"AAA": {"shares": 9e8}}, TODAY)[0] == []
 
 
 def test_a_disagreement_with_the_vendor_market_cap_is_only_noted(monkeypatch, ua):
@@ -116,3 +116,23 @@ def test_without_sec_user_agent_nothing_is_requested_and_yahoo_still_fills(monke
     monkeypatch.setattr(edgar, "sec_shares", lambda c, cik: pytest.fail("no SEC call without a user agent"))
     rows, notes = edgar.fallback_shares({"AAA": None}, {"AAA": {"shares": 7e8}}, TODAY)
     assert rows == [("AAA", TODAY, 7e8)] and notes == []
+
+
+def fill(monkeypatch, sec, stored, info=None):
+    monkeypatch.setattr(edgar, "sec_shares", lambda c, cik: (sec, "2026-11-30", "cover page", 1))
+    return edgar.fallback_shares({"AAA": (date(2026, 8, 28), stored)}, {"AAA": info or {}}, TODAY)
+
+
+def test_a_count_beyond_a_split_of_the_stored_one_is_not_written(monkeypatch, ua):
+    # ERIE: Class B converts 2,400:1, so the SEC sum and Yahoo's sharesOutstanding (Class A alone) read 11.7% under
+    # the stored 52,289,868, which Yahoo's impliedSharesOutstanding repeats
+    rows, notes = fill(monkeypatch, 46_191_610, 52_289_868)
+    assert rows == [] and "disagrees with vendor by -11.7%" in notes[0]
+    rows, notes = fill(monkeypatch, 46_191_610, 52_289_868, {"shares": 46_189_068, "implied": 52_289_868})
+    assert rows == [("AAA", TODAY, 52_289_868)] and sum("disagrees with vendor" in n for n in notes) == 2
+
+
+def test_a_genuine_split_and_ordinary_drift_are_written(monkeypatch, ua):
+    for sec, stored in ((200e6, 100e6), (50e6, 100e6), (150e6, 100e6), (98.9e6, 100e6), (100.8e6, 100e6)):
+        assert fill(monkeypatch, sec, stored)[0] == [("AAA", date(2026, 11, 30), sec)], (sec, stored)
+    assert fill(monkeypatch, 211e6, 100e6)[0] == []  # 2.11x is not a split

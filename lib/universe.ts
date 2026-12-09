@@ -154,6 +154,8 @@ type Num = number | null
 type ScreenerRow = {
   ticker: string
   exchange?: string | null
+  beta_obs?: Num
+  cash_flow_reported?: boolean
   name: string
   sector: string
   as_of: string
@@ -283,6 +285,8 @@ function toStock(row: ScreenerRow): Stock {
     revenueBn: row.revenue_bn,
     discountRates: toDiscountRates(row.discount_rates),
     signals: toSignals(row.signals),
+    betaObservations: row.beta_obs,
+    cashFlowReported: row.cash_flow_reported,
   }
 }
 
