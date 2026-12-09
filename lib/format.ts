@@ -123,6 +123,20 @@ export function formatSignedPercent(value: number) {
   return value < 0 ? `-${formatted}` : formatted
 }
 
+/** The two-standard-error range of a Sharpe ratio: "0.97 to 3.31". */
+export function formatSharpeRange(sharpe: number, se: number, k = 2) {
+  return `${(sharpe - k * se).toFixed(2)} to ${(sharpe + k * se).toFixed(2)}`
+}
+
+/** A span of history as it is said: "12 months" under two years, "2.9 years" above. */
+export function formatSpan(years: number) {
+  if (years < 2) {
+    const months = Math.max(1, Math.round(years * 12))
+    return `${months} ${months === 1 ? "month" : "months"}`
+  }
+  return `${years.toFixed(1)} years`
+}
+
 /**
  * A signed ratio with an explicit `+` — the Sharpe-delta reading, where the
  * sign is the whole point (beat the benchmark, or did not) rather than a

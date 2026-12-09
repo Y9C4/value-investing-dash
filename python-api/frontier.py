@@ -91,6 +91,12 @@ RETURN_SPAN_EPSILON = 1e-6
 DEFAULT_L2_GAMMA = 0.0
 MAX_L2_GAMMA = 5.0
 
+# The holdout fits on this share of the window and scores the rest; each side
+# needs enough days to mean something.
+HOLDOUT_FIT_FRACTION = 2 / 3
+MIN_HOLDOUT_FIT_DAYS = 252
+MIN_HOLDOUT_TEST_DAYS = 63
+
 # Ternary-search passes refining the tangency off the grid. Each costs two
 # solves; eight shrink the bracket to ~4% of a grid step. The point is not
 # precision for its own sake — it guarantees the tangency is at least as good
@@ -284,8 +290,11 @@ def weight_cap(n_assets: int) -> float:
     return MAX_STOCK_WEIGHT if MAX_STOCK_WEIGHT * n_assets >= 1.0 else 1.0
 
 
-def bayes_stein_returns(prices: pd.DataFrame, S: pd.DataFrame) -> pd.Series:
-    """Annualised expected returns, Bayes-Stein shrunk (Jorion 1986).
+def bayes_stein_returns(
+    prices: pd.DataFrame, S: pd.DataFrame
+) -> tuple[pd.Series, float]:
+    """Annualised expected returns, Bayes-Stein shrunk (Jorion 1986), and the
+    shrinkage weight `w` that produced them (the share pulled toward mu0).
 
     Each stock's arithmetic mean daily return is pulled toward the mean return
     of the minimum-variance portfolio, mu0, by a common weight
@@ -311,7 +320,7 @@ def bayes_stein_returns(prices: pd.DataFrame, S: pd.DataFrame) -> pd.Series:
     gap = mu.to_numpy() - mu0
     n = len(mu)
     weight = (n + 2) / ((n + 2) + years * float(gap @ inverse @ gap))
-    return (1 - weight) * mu + weight * mu0
+    return (1 - weight) * mu + weight * mu0, float(weight)
 
 
 class Constraints(NamedTuple):
@@ -456,6 +465,87 @@ def _stats(
     volatility = float(np.sqrt(weights @ S.values @ weights))
     sharpe = (annual_return - risk_free_rate) / volatility if volatility else 0.0
     return annual_return, volatility, sharpe
+
+
+def sharpe_standard_error(sharpe: float, years: float) -> float | None:
+    """Lo (2002) standard error of an annualised Sharpe, i.i.d. normal returns.
+
+    Lo's per-period form sqrt((1 + SR_p^2 / 2) / n), annualised with q = 252,
+    gives sqrt((1 + SR^2 / (2q)) / years). Using the annual SR in the
+    per-period term overstates the error ~1.9x at SR 2.3 on daily data. Covers
+    sampling error of a fixed portfolio only, not the optimism of fitting the
+    weights on the same data.
+    """
+    if not np.isfinite(sharpe) or years <= 0:
+        return None
+    return float(np.sqrt((1 + sharpe**2 / (2 * TRADING_DAYS)) / years))
+
+
+def _realised(daily: pd.Series, risk_free_rate: float) -> dict | None:
+    """Annualised arithmetic return, volatility and Sharpe of daily returns."""
+    daily = daily.dropna()
+    if len(daily) < 2:
+        return None
+    annual_return = float(daily.mean() * TRADING_DAYS)
+    volatility = float(daily.std() * np.sqrt(TRADING_DAYS))
+    sharpe = (annual_return - risk_free_rate) / volatility if volatility else 0.0
+    return {"return": annual_return, "volatility": volatility, "sharpe": sharpe}
+
+
+def _holdout(
+    prices: pd.DataFrame,
+    index_prices: pd.DataFrame,
+    risk_free_rate: float,
+    constraints: Constraints,
+) -> dict | None:
+    """Fit the tangency portfolio on the first two thirds of the window (same
+    estimators and bounds as the headline), then score those fixed weights, 1/N
+    and the index on the last third. One split is an example, not an estimate.
+
+    A single `max_sharpe` solve (~0.3s over the full index), not a traced
+    frontier; under L2 regularisation its transform changes the penalty, so
+    that case is not offered. None when the check cannot be made honestly and
+    never raises: too few days, nothing beating the risk-free rate, a solver
+    failure.
+    """
+    n = len(prices)
+    split = round(n * HOLDOUT_FIT_FRACTION)
+    if (
+        constraints.gamma > 0
+        or split - 1 < MIN_HOLDOUT_FIT_DAYS
+        or n - split < MIN_HOLDOUT_TEST_DAYS
+    ):
+        return None
+
+    fit = prices.iloc[:split]
+    try:
+        S = risk_models.CovarianceShrinkage(fit).ledoit_wolf()
+        mu, _ = bayes_stein_returns(fit, S)
+        ef = _make_frontier(mu, S, constraints)
+        ef.max_sharpe(risk_free_rate=risk_free_rate)
+        weights = pd.Series(ef.clean_weights()).reindex(mu.index).fillna(0.0).to_numpy()
+    except Exception:  # noqa: BLE001 - see docstring
+        return None
+
+    # Split after pct_change so the first test day is measured from the last fit close.
+    test = prices.pct_change(fill_method=None).iloc[split:].fillna(0.0)
+    held = _realised(pd.Series(test.to_numpy() @ weights, index=test.index), risk_free_rate)
+    equal = _realised(test.mean(axis=1), risk_free_rate)
+    if held is None or equal is None:
+        return None
+    index_test = index_prices.iloc[:, 0].pct_change(fill_method=None).iloc[split:]
+    test_years = len(test) / TRADING_DAYS
+
+    return {
+        "fit_years": (split - 1) / TRADING_DAYS,
+        "test_years": test_years,
+        "test_start": test.index[0].date().isoformat(),
+        "test_end": test.index[-1].date().isoformat(),
+        "sharpe_se": sharpe_standard_error(held["sharpe"], test_years),
+        "max_sharpe": held,
+        "equal_weight": equal,
+        "market": _realised(index_test, risk_free_rate),
+    }
 
 
 def _solve_at_return(
@@ -823,7 +913,7 @@ def build(
     prices, excluded = _drop_short_history(raw[universe], universe)
 
     S = risk_models.CovarianceShrinkage(prices).ledoit_wolf()
-    mu = bayes_stein_returns(prices, S)
+    mu, shrinkage_weight = bayes_stein_returns(prices, S)
     risk_free_rate = market.average_risk_free_rate()
     # Realigned to `prices.index` rather than used as fetched: the shared
     # frame's date range is the union across every ticker in the request, and
@@ -841,6 +931,13 @@ def build(
     tangency = refine_tangency(points, mu, S, risk_free_rate, constraints)
 
     max_sharpe = _with_risk(_summarise(tangency, mu.index), tangency["weights"], S)
+
+    # Scored with the optimiser's own mu and S, so it differs from max_sharpe
+    # only in the weights.
+    equal_return, equal_volatility, equal_sharpe = _stats(
+        np.full(len(mu), 1.0 / len(mu)), mu, S, risk_free_rate
+    )
+    window_years = (len(prices) - 1) / TRADING_DAYS
 
     # Hoisted rather than inlined into the `sectors` comprehension below, where
     # it would be rebuilt once per candidate ticker: ~500 rebuilds of a
@@ -893,6 +990,18 @@ def build(
         # a gap the frontend already knows how to read as "not drawn" rather
         # than as a zero.
         "market": market_reference,
+        "window_years": window_years,
+        # Share of each mean pulled toward the minimum-variance mean (Bayes-Stein).
+        "shrinkage_weight": shrinkage_weight,
+        "equal_weight": {
+            "return": equal_return,
+            "volatility": equal_volatility,
+            "sharpe": equal_sharpe,
+        },
+        "sharpe_se": sharpe_standard_error(max_sharpe["sharpe"], window_years),
+        "holdout": _holdout(
+            prices, index_prices.reindex(prices.index), risk_free_rate, constraints
+        ),
         # Keyed to the solved universe, not to the tangency's holdings. Any
         # point on the curve can now be the one on screen, and a point holding
         # a name the tangency happens not to hold would otherwise have had its
