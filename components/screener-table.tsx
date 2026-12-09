@@ -25,6 +25,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { Checkbox } from "@/components/ui/checkbox"
+import { ModelsDisagree } from "@/components/models-disagree"
 import { ValueBar } from "@/components/valuation-scale"
 import { SignalBar } from "@/components/signal-scale"
 import { DASH, formatMarketCap, formatPct, formatPp, formatSharePrice, formatSignedPct } from "@/lib/format"
@@ -151,7 +152,7 @@ const COLUMNS: Column[] = [
   },
   {
     key: "value",
-    width: "w-24 sm:w-48",
+    width: "w-28 sm:w-64",
     label: "Value",
     align: "left",
     help: {
@@ -159,7 +160,8 @@ const COLUMNS: Column[] = [
       body: IMPLIED_BASIS,
       points: [
         "The bar and number are the percentile, 0-100, on the return gap. 100 is the cheapest stock in the index.",
-        "The signed figure is the gap itself, in percentage points (pp) a year.",
+        "The signed figure is the gap itself, in percentage points (pp) a year, the median of the models that solved.",
+        "Models disagree: the models are too few or too far apart for the figure to be trusted. See the badge for why.",
         BAND_BASIS,
       ],
     },
@@ -177,6 +179,7 @@ const COLUMNS: Column[] = [
           <span className={cn("hidden font-figure text-xs whitespace-nowrap sm:inline", gapTextClass(alpha))}>
             {alpha === null ? "not valued" : formatPp(alpha)}
           </span>
+          <ModelsDisagree stock={stock} methods={methods} />
         </div>
       )
     },

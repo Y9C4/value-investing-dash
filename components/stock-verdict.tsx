@@ -1,6 +1,7 @@
 import { missingReason } from "@/components/stock-readings"
 import { formatMarketCap, formatPct, formatPp, formatSharePrice } from "@/lib/format"
-import { histogram } from "@/lib/rank"
+import { confidenceNotes } from "@/lib/aggregate"
+import { histogram, median } from "@/lib/rank"
 import { cn } from "@/lib/utils"
 import {
   VALUATION_METHODS,
@@ -8,6 +9,7 @@ import {
   impliedAndRequired,
   methodAlpha,
   valuationBand,
+  valueReading,
   type Stock,
 } from "@/lib/valuation"
 
@@ -126,6 +128,31 @@ export function DistributionStrip({
   )
 }
 
+/** Shown when the models disagree or are too few: the spread itself, so the reader can judge the headline. */
+function ConfidenceCallout({ stock }: { stock: Stock }) {
+  const reading = valueReading(stock)
+  if (reading.lowConfidence !== true) return null
+  return (
+    <div role="note" className="flex flex-col gap-2 border border-border bg-muted/40 px-3 py-2.5">
+      <p className="text-sm font-semibold">The models disagree, so treat this alpha with care.</p>
+      <p className="text-sm leading-relaxed text-muted-foreground">
+        {confidenceNotes(reading).join(" ")} The headline is their median; here is what each one says.
+      </p>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
+        {VALUATION_METHODS.map((method) => {
+          const implied = stock.signals?.impliedReturns[method.id] ?? null
+          return (
+            <div key={method.id}>
+              <dt className="text-xs text-muted-foreground">{method.label}</dt>
+              <dd className="font-figure text-sm">{implied === null ? "did not solve" : `${formatPct(implied)} p.a.`}</dd>
+            </div>
+          )
+        })}
+      </dl>
+    </div>
+  )
+}
+
 const VALUE_PLACE: Record<ReturnType<typeof valuationBand>, string> = {
   "deep-value": "in the cheapest quintile (Q5) of the S&P 500 on value",
   undervalued: "in the second cheapest quintile (Q4) of the S&P 500 on value",
@@ -171,7 +198,7 @@ export function StockVerdict({
   const implied =
     rates?.implied ??
     (solved.length > 0
-      ? solved.reduce((sum, method) => sum + stock.signals!.impliedReturns[method.id]!, 0) / solved.length
+      ? median(solved.map((method) => stock.signals!.impliedReturns[method.id]!))
       : null)
 
   // Green when the price offers more than the risk requires, red when less.
@@ -202,7 +229,7 @@ export function StockVerdict({
 
         <dl className="flex flex-col gap-3">
           <Line label="Implied return" note={`p.a. at ${formatSharePrice(stock.price)}`} value={formatPct(implied)} />
-          <Line sign="−" label="Required return" note="p.a., mean WACC, kₑ" value={formatPct(rates?.required)} />
+          <Line sign="−" label="Required return" note="p.a., WACC or kₑ of that model" value={formatPct(rates?.required)} />
           <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
             <dt className="flex items-center gap-2">
               <span aria-hidden="true" className="w-3 font-figure text-sm text-muted-foreground">=</span>
@@ -225,15 +252,16 @@ export function StockVerdict({
           </>
         ) : (
           <>
-            At {formatSharePrice(stock.price)}, {stock.ticker} has an implied return of{" "}
-            {formatPct(rates.implied)} p.a., with an alpha of {formatPp(alpha)} compared with its
-            required return. It&rsquo;s {VALUE_PLACE[band]}.
+            At {formatSharePrice(stock.price)}, the median of {counted.length} {counted.length === 1 ? "model" : "models"} puts{" "}
+            {stock.ticker}&rsquo;s implied return at {formatPct(rates.implied)} p.a., an alpha of {formatPp(alpha)}{" "}
+            compared with its required return. It&rsquo;s {VALUE_PLACE[band]}.
           </>
         )}
       </p>
+        <ConfidenceCallout stock={stock} />
         <p className="text-xs text-muted-foreground">
           {counted.length > 0
-            ? `Mean of ${counted.length} of 4 models: ${counted.map((m) => m.label).join(", ")}.`
+            ? `Median of ${counted.length} ${counted.length === 1 ? "model" : "models"}: ${counted.map((m) => m.label).join(", ")}.`
             : solved.length > 0
               ? `${solved.length === 1 ? "One model solves" : `${solved.length} models solve`}, but none has a required return: ${lowerFirst(missingReason(stock, solved[0]) ?? "")}.`
               : "No reverse-DCF model can be solved at this price."}

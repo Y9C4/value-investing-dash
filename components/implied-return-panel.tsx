@@ -54,7 +54,7 @@ function ImpliedGrowth({ stock }: { stock: Stock }) {
 
 /**
  * What the price implies: each reverse-DCF model's implied return against the
- * rate the stock is required to earn, and their average — the number the
+ * rate the stock is required to earn, and their median: the number the
  * screener's value rank is taken from.
  */
 export function ImpliedReturnPanel({ stock }: { stock: Stock }) {
@@ -67,9 +67,9 @@ export function ImpliedReturnPanel({ stock }: { stock: Stock }) {
           <span className="flex items-center gap-1.5">
             Implied return · reverse DCF
             <Info title="Implied alpha">
-              <Tex block>{"\\alpha = \\frac{1}{n} \\sum_{i=1}^{n} (r_i - k_i)"}</Tex>
-              Each r solves price = PV of cash flows. k is WACC for FCFF and revenue, cost of equity for
-              residual income and shareholder yield.
+              <Tex block>{"\\alpha = \\operatorname{median}_i \\, (r_i - k_i)"}</Tex>
+              Each r solves price = PV of cash flows and is capped at −20% to +50%. k is WACC for FCFF
+              and revenue, cost of equity for residual income and shareholder yield.
             </Info>
           </span>
         </PanelTitle>
@@ -148,8 +148,11 @@ export function ImpliedReturnPanel({ stock }: { stock: Stock }) {
             </div>
             <div>
               <dt className="text-xs font-semibold text-foreground">Headline</dt>
-              <dd className="text-sm"><Tex block>{"\\alpha = \\frac{1}{n} \\sum_{i=1}^{n} (r_i - k_i)"}</Tex></dd>
-              <dd className="text-xs">Over the models with both r and k.</dd>
+              <dd className="text-sm"><Tex block>{"\\alpha = \\operatorname{median}_i \\, (r_i - k_i)"}</Tex></dd>
+              <dd className="text-xs">
+                Over the models with both r and k. Models disagree when fewer than 3 solve, their r are more
+                than 15 pp apart (or wider than their middle value), or one was capped.
+              </dd>
             </div>
           </dl>
         </Details>

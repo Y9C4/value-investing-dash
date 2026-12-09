@@ -17,6 +17,7 @@
  * value) reports nothing rather than a zero, so coverage varies by model.
  */
 
+import { MIN_MODELS, aggregateAlphas, type Aggregate } from "@/lib/aggregate"
 import { quintile } from "@/lib/rank"
 
 export type MethodId = "fcff" | "rim" | "revenue" | "shareholderYield"
@@ -164,7 +165,7 @@ export type Stock = {
  * earnings report in the last 100 days).
  */
 export type StockSignals = {
-  /** Mean implied excess return over the models that solved, per year. */
+  /** Median implied excess return over the models that solved, per year. */
   value: number | null
   /** 12-1 month return. */
   momentum: number | null
@@ -219,45 +220,37 @@ export function methodAlpha(stock: Valued, method: MethodId): number | null {
 }
 
 /**
- * The implied excess return under the current model selection: the mean of
- * whichever selected models solved, null when none did. An empty selection is
- * every model, which is exactly `signals.value` — the backtested reading
- * (test 3 averages whichever models are available).
+ * What the selected models say about a stock: the median of their clipped
+ * alphas, how many solved, and whether they disagree (lib/aggregate.ts). An
+ * empty selection is every model, which is exactly `signals.value`, the
+ * backtested reading.
  */
-export function impliedAlpha(
-  stock: Valued,
-  methods: MethodId[] = []
-): number | null {
+export function valueReading(stock: Valued, methods: MethodId[] = []): Aggregate {
   const selected = methods.length === 0 ? METHOD_IDS : methods
-  let total = 0
-  let count = 0
-  for (const method of selected) {
-    const alpha = methodAlpha(stock, method)
-    if (alpha === null) continue
-    total += alpha
-    count += 1
-  }
-  return count === 0 ? null : total / count
+  return aggregateAlphas(
+    selected.map((id) => ({
+      implied: stock.signals?.impliedReturns[id] ?? null,
+      required: requiredReturn(stock, id),
+    })),
+    Math.min(MIN_MODELS, selected.length)
+  )
+}
+
+/** The implied excess return under the current model selection, null when no selected model solved. */
+export function impliedAlpha(stock: Valued, methods: MethodId[] = []): number | null {
+  return valueReading(stock, methods).alpha
 }
 
 /**
- * The mean implied and mean required return over the models that solved, per
- * year. Their difference is `impliedAlpha(stock)`; shown apart because two
- * plain rates read more easily than their gap.
+ * The implied and required return of the median model, per year. Their
+ * difference is `impliedAlpha(stock)`; shown apart because two plain rates
+ * read more easily than their gap.
  */
 export function impliedAndRequired(stock: Valued): { implied: number; required: number } | null {
-  let implied = 0
-  let required = 0
-  let n = 0
-  for (const id of METHOD_IDS) {
-    const r = stock.signals?.impliedReturns[id] ?? null
-    const k = requiredReturn(stock, id)
-    if (r === null || k === null) continue
-    implied += r
-    required += k
-    n += 1
-  }
-  return n === 0 ? null : { implied: implied / n, required: required / n }
+  const reading = valueReading(stock)
+  return reading.implied === null || reading.required === null
+    ? null
+    : { implied: reading.implied, required: reading.required }
 }
 
 export type ValuationBand =
@@ -302,7 +295,11 @@ export const BAND_BASIS =
 
 /** Shown behind the info trigger on the value column and tiles. */
 export const IMPLIED_BASIS =
-  "The return gap is the yearly return today's price implies, minus the return the stock's risk requires (WACC for FCFF and revenue, cost of equity for residual income and shareholder yield), averaged over the selected reverse-DCF models. +2 pp means the price implies 2 percentage points a year more than required. In testing, the order of stocks by this gap was informative but its size was not, so we rank on it and do not treat it as a forecast."
+  "The return gap is the yearly return today's price implies, minus the return the stock's risk requires (WACC for FCFF and revenue, cost of equity for residual income and shareholder yield), taken as the median of the selected reverse-DCF models, each capped at -20% to +50%. +2 pp means the price implies 2 percentage points a year more than required. In testing, the order of stocks by this gap was informative but its size was not, so we rank on it and do not treat it as a forecast."
+
+/** Shown wherever a low-confidence valuation is flagged or hidden. */
+export const LOW_CONFIDENCE_BASIS =
+  "A valuation is low confidence when fewer than 3 of the 4 models solved, when their implied returns are more than 15 percentage points apart (or wider than their middle value), or when one fell outside -20% to +50% and was capped. These cut-offs are our judgement, not taken from research."
 
 export const BAND_LABELS: Record<ValuationBand, string> = {
   "deep-value": "Q5 · cheapest",

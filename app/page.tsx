@@ -31,7 +31,7 @@ import { rankUniverse } from "@/lib/screen"
 import { DEFAULT_SIGNALS } from "@/lib/signals"
 import { selectSnapshotRow } from "@/lib/supabase"
 import { VALUATIONS_CACHE_TAG, loadUniverse } from "@/lib/universe"
-import { impliedAndRequired } from "@/lib/valuation"
+import { impliedAndRequired, valueReading } from "@/lib/valuation"
 
 export const metadata = {
   title: "Overview",
@@ -55,9 +55,9 @@ export default async function OverviewPage() {
         ? "the ranking leaned the right way, but by too little to rule out luck."
         : "the ranking did not work."
 
-  // The worked example: today's top stock on the default composite.
+  // The worked example: today's top stock on the default composite, among valuations the models agree on.
   const ranked = stocks
-    .filter((s) => ranking.score.has(s.ticker))
+    .filter((s) => ranking.score.has(s.ticker) && valueReading(s).lowConfidence !== true)
     .sort((a, b) => ranking.score.get(b.ticker)! - ranking.score.get(a.ticker)!)
   const top = ranked[0]
   // The scheduled default solve, the same snapshot the portfolio page opens on.

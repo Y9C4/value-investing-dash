@@ -509,7 +509,7 @@ export function WorkedExample({
           caption={
             pair ? (
               <>
-                {solved} of {VALUATION_METHODS.length} models work for this stock. They average {formatPct(pair.implied)}, against a required {formatPct(pair.required)}.
+                {solved} of {VALUATION_METHODS.length} models work for this stock. Their median implies {formatPct(pair.implied)}, against a required {formatPct(pair.required)}.
               </>
             ) : (
               <>No model can be solved at today&rsquo;s price.</>
@@ -550,7 +550,7 @@ export function WorkedExample({
           text="Momentum is the past year’s price change, skipping the latest month. We average the value and momentum percentiles into one score from 0 to 100."
           caption={
             <>
-              {ticker} scores {formatComposite(ranking.score.get(ticker) ?? null)}, the highest of {ranked.length} stocks. Next:{" "}
+              {ticker} scores {formatComposite(ranking.score.get(ticker) ?? null)}, the highest of {ranked.length} stocks with a confident valuation. Next:{" "}
               {ranked.slice(1, 4).map((s, i, next) => (
                 <span key={s.ticker}>
                   {i > 0 && (i === next.length - 1 ? " and " : ", ")}

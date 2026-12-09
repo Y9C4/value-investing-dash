@@ -163,7 +163,7 @@ export function PortfolioBuilder({
    */
   const [selected, setSelected] = useState<SelectedPortfolio>(MAX_SHARPE)
   /**
-   * Which models the implied excess return averages. Empty means all of them, the
+   * Which models the implied excess return takes the median of. Empty means all of them, the
    * same reading the screener's rail uses.
    *
    * Not part of `PortfolioSettings`: those are solver inputs and changing one

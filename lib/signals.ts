@@ -53,8 +53,8 @@ export const SIGNAL_COMPONENTS: SignalComponent[] = [
     label: "Value",
     full: "Implied excess return, reverse DCF",
     blurb:
-      "The yearly return today's price implies, minus the return the stock's risk requires, averaged over four reverse-DCF models (FCFF, residual income, revenue and shareholder yield). We solve for the return from the price instead of estimating a fair value.",
-    formula: "\\alpha = \\frac{1}{n} \\sum_{i=1}^{n} (r_i - k_i)",
+      "The yearly return today's price implies, minus the return the stock's risk requires, taken as the median of up to four reverse-DCF models (FCFF, residual income, revenue and shareholder yield), so one outlying model does not set the figure. We solve for the return from the price instead of estimating a fair value.",
+    formula: "\\alpha = \\operatorname{median}_i \\, (r_i - k_i)",
   },
   {
     id: "momentum",

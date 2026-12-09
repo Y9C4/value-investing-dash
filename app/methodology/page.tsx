@@ -18,7 +18,7 @@ export const metadata = {
     "How Value Investing Dash ranks the S&P 500: reverse DCF, momentum and earnings surprise, how the ranking was tested, and the assumptions behind it.",
 }
 
-/** Every model-versus-ratio pair, from the backtest export; the last row is the four-model average against the ratio composite. */
+/** Every model-versus-ratio pair, from the backtest export; the last row is the four-model median against the ratio composite. */
 const MODEL_VS_RATIO = EVIDENCE.modelVsRatio
 const PAIRS = MODEL_VS_RATIO.filter((r) => r.t !== null)
 const ic3 = (x: number) => x.toFixed(3).replace("-", "\u2212")
@@ -41,11 +41,12 @@ const ASSUMPTIONS = [
   { what: "Momentum", value: "12-month return skipping the last month (12-1)", source: "Jegadeesh & Titman (1993)" },
   { what: "Earnings surprise", value: <Tex>{"\\frac{\\text{actual EPS} - \\text{consensus EPS}}{\\text{price}}"}</Tex>, source: "Livnat & Mendenhall (2006)" },
   { what: "Score weights", value: "Equal", source: "Asness, Moskowitz & Pedersen (2013); equal weights hold up out of sample (DeMiguel et al. 2009)" },
-  { what: "Model average", value: "Equal, over the models that work", source: "Forecast combination (Stock & Watson 2004)" },
+  { what: "Model combination", value: "Median of the models that work, each implied return capped at −20% to +50%", source: "Simple equal-weight combination beats fitted weights (Timmermann 2006); the median stops one outlying model setting the figure" },
 ]
 
 /** Choices with no canonical value, labelled as such. Each returns no reading rather than a guess. */
 const JUDGEMENT_CALLS = [
+  "Value is marked Models disagree when fewer than 3 models solve, when their implied returns are more than 15 percentage points apart or wider than their middle value, or when one was capped. These cut-offs are our judgement; no study sets them. Banks and insurers have no WACC, so at most two models solve for them and they are always marked.",
   "Earnings surprise counts only if reported in the last 100 days.",
   "A beta needs at least 120 daily observations.",
   "Share count is the 90-day median, to smooth out data errors.",
@@ -175,7 +176,7 @@ export default function MethodologyPage() {
           </figure>
           <p>
             Four models each produce an implied return. We subtract the required
-            return from each, then average the models that work for that company.
+            return from each, then take the median of the models that work for that company, with each implied return capped at −20% to +50%.
           </p>
           <ul className="mb-4 grid gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-2 [&>li]:bg-card [&>li]:px-4 [&>li]:py-3.5">
             {MODELS.map((m) => (
