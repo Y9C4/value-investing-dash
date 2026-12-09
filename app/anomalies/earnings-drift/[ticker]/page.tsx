@@ -7,11 +7,13 @@ import { PrintTheme } from "@/components/print-theme"
 import { SetupAnalyst } from "@/components/setup-analyst"
 import { SetupContextChart } from "@/components/setup-context-chart"
 import { readStoredCloses } from "@/lib/closes"
-import { loadDriftSetups, loadDriftStudy, loadLatestRun } from "@/lib/drift"
+import { loadDriftSetups, loadDriftStudy, loadLatestDrift, loadLatestRun } from "@/lib/drift"
 import { pooledPath } from "@/lib/drift-paths"
-import { toEngine } from "@/lib/drift-setups"
+import { assessSignal } from "@/lib/drift-signal"
+import { atmIv, toEngine } from "@/lib/drift-setups"
 import { ANOMALIES } from "@/lib/anomalies"
-import { formatSignedPct } from "@/lib/format"
+import { formatSignedPctFine } from "@/lib/format"
+import { loadUniverse } from "@/lib/universe"
 
 // This route is the earnings-drift analyst.
 const drift = ANOMALIES.find((a) => a.id === "earnings-drift")!
@@ -29,18 +31,27 @@ export async function generateMetadata({ params }: PageProps<"/anomalies/earning
 
 export default async function DriftSetupPage({ params }: PageProps<"/anomalies/earnings-drift/[ticker]">) {
   const symbol = symbolOf((await params).ticker)
-  const [setups, study, latest] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy(), loadLatestRun()])
+  const [setups, study, latest, drifted, universe] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy(), loadLatestRun(), loadLatestDrift(symbol), loadUniverse().catch(() => null)])
   const setup = setups[0]
   const stale = setup && setup.fetched_at !== latest
   const candles = setup ? await readStoredCloses(symbol) : null
   const input = setup && study ? toEngine(setup, study.curve) : null
+  const signal =
+    setup &&
+    assessSignal({
+      side: setup.side,
+      daysElapsed: setup.days_elapsed,
+      driftToDate: setup.drift_to_date,
+      vol: universe?.stocks.find((st) => st.ticker === symbol)?.volatility ?? (input ? atmIv(input.setup.spot, input.quotes) : null),
+      reaction: drifted?.reaction,
+    })
 
   const facts = setup && (
     <p className="font-figure text-sm text-muted-foreground">
       {setup.side === "bull" ? "Bullish" : "Bearish"} · D{setup.decile}
-      {setup.surprise !== null && ` · surprise ${formatSignedPct(setup.surprise, 1)} of price`} · day {setup.days_elapsed} of 60
+      {setup.surprise !== null && ` · surprise ${formatSignedPctFine(setup.surprise, 2)} of price`} · day {setup.days_elapsed} of 60
       {setup.spot !== null && ` · $${setup.spot.toFixed(2)}`}
-      {setup.drift_to_date !== null && ` · drift so far ${formatSignedPct(setup.drift_to_date, 1)}`}
+      {setup.drift_to_date !== null && ` · drift so far ${formatSignedPctFine(setup.drift_to_date, 1)}`}
       {setup.timing && setup.timing !== "unknown" && ` · reported ${TIMING_LABEL[setup.timing]}`}
       {stale && <span className="text-overvalued"> · quotes from {QUOTE_DATE.format(new Date(setup.fetched_at))}, not in the latest refresh</span>}
     </p>
@@ -81,8 +92,8 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
         <PrintTheme />
       </header>
 
-      {input ? (
-        <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} why={why} />
+      {input && signal ? (
+        <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} signal={signal} why={why} />
       ) : (
         <>
           {why}

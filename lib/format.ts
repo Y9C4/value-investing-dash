@@ -102,6 +102,17 @@ export function formatSignedPct(value: number | null | undefined, digits = 1): s
 }
 
 /**
+ * `formatSignedPct`, except a value under 0.1% either way is shown in basis points, so a small
+ * surprise or drift is never rounded to "0.0%".
+ */
+export function formatSignedPctFine(value: number | null | undefined, digits = 1): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return DASH
+  if (Math.abs(value) >= 0.001) return formatSignedPct(value, digits)
+  const rounded = Number((value * 1e4).toFixed(1))
+  return `${signOf(rounded)}${Math.abs(rounded).toFixed(1)} bp`
+}
+
+/**
  * A signed percentage for returns and weights: two decimals, and a minus sign
  * only where there is something to subtract.
  *
