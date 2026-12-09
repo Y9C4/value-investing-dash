@@ -86,9 +86,6 @@ def _stub_pipeline(monkeypatch, drift_refresh):
     monkeypatch.setattr(pipeline.drift, "refresh", drift_refresh)
     monkeypatch.setattr(pipeline.drift, "snapshot_setups", lambda c: {"written": 0})
     monkeypatch.setattr(pipeline.drift, "refresh_calibration", lambda c: None)
-    monkeypatch.setattr(pipeline.drift, "journal_mark", lambda c: {"marked": 0})
-    monkeypatch.setattr(pipeline.drift, "journal_open", lambda c, url: {"inserted": 0})
-    monkeypatch.delenv("DRIFT_SITE_URL", raising=False)
     monkeypatch.setattr(jobs, "record", lambda job, res: None)
 
 

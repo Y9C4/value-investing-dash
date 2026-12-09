@@ -15,8 +15,6 @@ const nextConfig: NextConfig = {
       { source: "/drift", destination: "/anomalies/research/earnings-drift", permanent: true },
       { source: "/drift/trades", destination: "/anomalies", permanent: true },
       { source: "/drift/trades/:ticker", destination: "/anomalies/earnings-drift/:ticker", permanent: true },
-      { source: "/drift/journal", destination: "/anomalies/journal", permanent: true },
-      { source: "/drift/journal/:id", destination: "/anomalies/journal/:id", permanent: true },
     ];
   },
 };

@@ -1,4 +1,5 @@
 import Link from "next/link"
+import { notFound } from "next/navigation"
 
 import { Breadcrumbs } from "@/components/breadcrumbs"
 import { Info } from "@/components/info"
@@ -33,6 +34,8 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
   const symbol = symbolOf((await params).ticker)
   const [setups, study, latest, drifted, universe] = await Promise.all([loadDriftSetups(symbol), loadDriftStudy(), loadLatestRun(), loadLatestDrift(symbol), loadUniverse().catch(() => null)])
   const setup = setups[0]
+  // A setup can outlive its stock's index membership, and the Today table still links to it.
+  if (!setup && universe && !universe.stocks.some((s) => s.ticker === symbol)) notFound()
   const stale = setup && setup.fetched_at !== latest
   const candles = setup ? await readStoredCloses(symbol) : null
   const input = setup && study ? toEngine(setup, study.curve) : null
