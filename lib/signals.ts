@@ -35,7 +35,7 @@ export type SignalComponent = {
 }
 
 /** Stated wherever an IC is shown. */
-export const SIGNAL_EVIDENCE = `Rank IC measures how well one month's ranking predicted the order of the next month's returns, after removing common market factors. 0 means no better than chance. We designed everything on ${DEVELOPMENT_SPAN} (${EVIDENCE.signals[0].development.months} months), locked the rules, then tested them once on ${HOLDOUT_SPAN} (${EVIDENCE.signals[0].holdout.months} months), which they had never seen. A t-stat of about 2 or more suggests a result is unlikely to be luck.`
+export const SIGNAL_EVIDENCE = `Rank IC measures how well one month's ranking predicted the order of the next month's returns, after removing common market factors. 0 means no better than chance. We designed everything on ${DEVELOPMENT_SPAN} (${EVIDENCE.signals[0].development.months} months), locked the rules, then tested them on ${HOLDOUT_SPAN} (${EVIDENCE.signals[0].holdout.months} months), which they had not been fitted to. We changed how the four models are combined after that first test, so those months have now been looked at twice. A t-stat of about 2 or more suggests a result is unlikely to be luck.`
 
 /** "0.054 (t = 1.92)". */
 export function formatIc(stats: { ic: number; t: number }): string {
@@ -53,8 +53,8 @@ export const SIGNAL_COMPONENTS: SignalComponent[] = [
     label: "Value",
     full: "Implied excess return, reverse DCF",
     blurb:
-      "The yearly return today's price implies, minus the return the stock's risk requires, averaged over four reverse-DCF models (FCFF, residual income, revenue and shareholder yield). We solve for the return from the price instead of estimating a fair value.",
-    formula: "\\alpha = \\frac{1}{n} \\sum_{i=1}^{n} (r_i - k_i)",
+      "The yearly return today's price implies, minus the return the stock's risk requires, taken as the median of up to four reverse-DCF models (FCFF, residual income, revenue and shareholder yield), so one outlying model does not set the figure. We solve for the return from the price instead of estimating a fair value.",
+    formula: "\\alpha = \\operatorname{median}_i \\, (r_i - k_i)",
   },
   {
     id: "momentum",

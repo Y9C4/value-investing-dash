@@ -18,7 +18,7 @@ export const metadata = {
     "How Value Investing Dash ranks the S&P 500: reverse DCF, momentum and earnings surprise, how the ranking was tested, and the assumptions behind it.",
 }
 
-/** Every model-versus-ratio pair, from the backtest export; the last row is the four-model average against the ratio composite. */
+/** Every model-versus-ratio pair, from the backtest export; the last row is the four-model median against the ratio composite. */
 const MODEL_VS_RATIO = EVIDENCE.modelVsRatio
 const PAIRS = MODEL_VS_RATIO.filter((r) => r.t !== null)
 const ic3 = (x: number) => x.toFixed(3).replace("-", "\u2212")
@@ -41,11 +41,12 @@ const ASSUMPTIONS = [
   { what: "Momentum", value: "12-month return skipping the last month (12-1)", source: "Jegadeesh & Titman (1993)" },
   { what: "Earnings surprise", value: <Tex>{"\\frac{\\text{actual EPS} - \\text{consensus EPS}}{\\text{price}}"}</Tex>, source: "Livnat & Mendenhall (2006)" },
   { what: "Score weights", value: "Equal", source: "Asness, Moskowitz & Pedersen (2013); equal weights hold up out of sample (DeMiguel et al. 2009)" },
-  { what: "Model average", value: "Equal, over the models that work", source: "Forecast combination (Stock & Watson 2004)" },
+  { what: "Model combination", value: "Median of the models that work, each implied return capped at −20% to +50%", source: "Simple equal-weight combination beats fitted weights (Timmermann 2006); the median stops one outlying model setting the figure" },
 ]
 
 /** Choices with no canonical value, labelled as such. Each returns no reading rather than a guess. */
 const JUDGEMENT_CALLS = [
+  "Value is marked Models disagree when too few of the models that apply to the stock solve (3 of 4; banks and insurers have no WACC, so both of their two), when the implied returns are more than 15 percentage points apart or more than 5 apart and wider than their middle value, or when one was capped. These cut-offs are our judgement; no study sets them.",
   "Earnings surprise counts only if reported in the last 100 days.",
   "A beta needs at least 120 daily observations.",
   "Share count is the 90-day median, to smooth out data errors.",
@@ -175,7 +176,7 @@ export default function MethodologyPage() {
           </figure>
           <p>
             Four models each produce an implied return. We subtract the required
-            return from each, then average the models that work for that company.
+            return from each, then take the median of the models that work for that company, with each implied return capped at −20% to +50%.
           </p>
           <ul className="mb-4 grid gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-2 [&>li]:bg-card [&>li]:px-4 [&>li]:py-3.5">
             {MODELS.map((m) => (
@@ -324,7 +325,7 @@ export default function MethodologyPage() {
 
           <h3>What the evidence does not show</h3>
           <ul className="mb-4 divide-y divide-border overflow-clip rounded-lg border border-border bg-card text-sm leading-6 [&>li]:px-4 [&>li]:py-3">
-            <li>The default ranking has not been proven. Value + momentum reached t = {EVIDENCE.signals[0].development.t.toFixed(2)} in the design period ({DEVELOPMENT_SPAN}) and t = {EVIDENCE.signals[0].holdout.t.toFixed(2)} in the unseen test ({HOLDOUT_SPAN}), where about 2 is the usual bar. It stays the default because it was chosen before the test, and choosing again afterwards would leave nothing tested on unseen data.</li>
+            <li>The default ranking has not been proven. Value + momentum reached t = {EVIDENCE.signals[0].development.t.toFixed(2)} in the design period ({DEVELOPMENT_SPAN}) and t = {EVIDENCE.signals[0].holdout.t.toFixed(2)} in the unseen test ({HOLDOUT_SPAN}), where about 2 is the usual bar. It stays the default because it was chosen before the test, and choosing again afterwards would leave nothing tested on unseen data. The one change made after the test was how the four models are combined (median instead of mean, for robustness), so the unseen months have been looked at twice.</li>
             <li>The samples are short: {EVIDENCE.signals[0].development.months} design months and {EVIDENCE.signals[0].holdout.months} test months. Once many signals have been tried, one needs a t-stat near 3 to be convincing (Harvey, Liu and Zhu 2016).</li>
             <li>Value on its own did not make money as a simple buy-cheap, sell-expensive portfolio. In the design period the cheapest fifth minus the most expensive {VALUE_LS.longShort < 0 ? "lost" : "made"} {pct1(VALUE_LS.longShort)} a month before factor adjustment. Against the five Fama-French factors its alpha is {alphaPct}% a year (t = {formatStat(VALUE_LS.alphaT)}), with large exposure to value (HML) and profitability (RMW). Most of what it picks up is those known factors.</li>
             <li>The size of the gap is not a forecast. A stock priced to return 5 points more than required did not go on to earn 5 points more. The calibration slope (1 would be a perfect forecast) was {formatStat(EVIDENCE.calibration.development.slope)} in the design period and {formatStat(EVIDENCE.calibration.holdout.slope)} in the test, so we rank on the gap and do not forecast with it.</li>

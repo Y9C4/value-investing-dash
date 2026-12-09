@@ -24,6 +24,7 @@ import {
   BAND_BASIS,
   BAND_FILL,
   BAND_LABELS,
+  LOW_CONFIDENCE_BASIS,
   VALUATION_METHODS,
   type MethodId,
 } from "@/lib/valuation"
@@ -395,6 +396,7 @@ export function ScreenerFilterRail({
   total,
   methodCoverage,
   signalCoverage,
+  lowConfidence,
   onChange,
   onReset,
   onClose,
@@ -407,6 +409,8 @@ export function ScreenerFilterRail({
   methodCoverage: Record<MethodId, number>
   /** How many stocks in the full universe each signal component can score. */
   signalCoverage: Record<SignalId, number>
+  /** How many stocks in the full universe have a low-confidence valuation under the selected models. */
+  lowConfidence: number
   onChange: (next: ScreenerFilters) => void
   onReset: () => void
   /**
@@ -500,6 +504,30 @@ export function ScreenerFilterRail({
         </div>
         {filters.graham && (
           <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">{GRAHAM_NOTE}</p>
+        )}
+      </FilterGroup>
+
+      <FilterGroup
+        label="Valuation confidence"
+        info={
+          <Info title="Low-confidence valuations">
+            {LOW_CONFIDENCE_BASIS} Hidden stocks are still ranked, so the percentiles of the rest do not change.
+          </Info>
+        }
+      >
+        <div className="flex items-center gap-2 text-sm">
+          <Checkbox
+            id="hide-low-confidence"
+            checked={filters.hideLowConfidence}
+            onChange={(e) => onChange({ ...filters, hideLowConfidence: e.target.checked })}
+          />
+          <label htmlFor="hide-low-confidence" className="cursor-pointer text-muted-foreground">
+            Hide low-confidence valuations
+          </label>
+          <span className="ml-auto font-figure text-xs text-muted-foreground tabular-nums">{lowConfidence} stocks</span>
+        </div>
+        {!filters.signals.includes("value") && (
+          <p className="text-xs text-muted-foreground">Applies when value is part of the score.</p>
         )}
       </FilterGroup>
 
@@ -613,7 +641,7 @@ export function ScreenerFilterRail({
           info={
             <Info title="Reverse-DCF models">
               Each reverse-DCF model finds the yearly return today&rsquo;s price implies and subtracts the return
-              the stock&rsquo;s risk requires. Value averages the ones switched on, so turning one off re-ranks
+              the stock&rsquo;s risk requires. Value takes the median of the ones switched on, so turning one off re-ranks
               every stock. Each shows how many of the {total} stocks it works for.
             </Info>
           }
@@ -639,7 +667,7 @@ export function ScreenerFilterRail({
             ))}
           </div>
           <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-            Each stock averages whichever selected models work for it, as in the backtest. &ldquo;Not
+            Each stock takes the median of whichever selected models work for it. &ldquo;Not
             valued&rdquo; means none did. Backtest figures use all four.
           </p>
         </FilterGroup>

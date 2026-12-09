@@ -20,8 +20,8 @@ import {
 } from "@/components/screener-table"
 import {
   VALUATION_METHODS,
-  impliedAlpha,
   methodAlpha,
+  valueReading,
   type MethodId,
   type Stock,
 } from "@/lib/valuation"
@@ -103,6 +103,8 @@ function downloadCsv(
     `composite_${signals.join("_")}`,
     "value_percentile",
     "implied_excess_return",
+    "value_models",
+    "low_confidence",
     ...VALUATION_METHODS.map((m) => `implied_excess_${m.id}`),
     "momentum_12_1",
     "earnings_surprise",
@@ -123,8 +125,9 @@ function downloadCsv(
     value === null || value === undefined ? "" : value.toFixed(digits)
   const quote = (text: string) => `"${text.replace(/"/g, '""')}"`
 
-  const rows = stocks.map((stock) =>
-    [
+  const rows = stocks.map((stock) => {
+    const reading = valueReading(stock, methods)
+    return [
       stock.ticker,
       quote(stock.name),
       quote(stock.sector),
@@ -132,7 +135,9 @@ function downloadCsv(
       figure(stock.marketCap, 2),
       figure(ranking.score.get(stock.ticker)),
       figure(ranking.value.get(stock.ticker)),
-      figure(impliedAlpha(stock, methods)),
+      figure(reading.alpha),
+      reading.models.toString(),
+      reading.lowConfidence === null ? "" : reading.lowConfidence ? "yes" : "no",
       ...VALUATION_METHODS.map((m) => figure(methodAlpha(stock, m.id))),
       figure(stock.signals?.momentum),
       figure(stock.signals?.surprise),
@@ -147,7 +152,7 @@ function downloadCsv(
       figure(stock.volatility),
       figure(stock.beta, 3),
     ].join(",")
-  )
+  })
 
   const blob = new Blob([[header.join(","), ...rows].join("\n")], {
     type: "text/csv;charset=utf-8",
@@ -206,7 +211,7 @@ function ScreenerGuide() {
   const items = [
     {
       term: "Value",
-      text: "Is the price low for the risk? We compare the return today's price implies (reverse DCF) with the return the stock's risk requires. 100 is the cheapest stock in the index.",
+      text: "Is the price low for the risk? We compare the return today's price implies (reverse DCF, median of four models) with the return the stock's risk requires. 100 is the cheapest stock in the index.",
     },
     {
       term: "Momentum",
@@ -336,6 +341,21 @@ export function Screener({ stocks }: { stocks: Stock[] }) {
     return base
   }, [stocks, ranking])
 
+  // Counted over the stocks the other filters let through, so "N hidden" is
+  // exactly what the toggle would add back. Ranks were drawn over everyone.
+  const lowConfidenceHidden = useMemo(
+    () =>
+      deferredFilters.hideLowConfidence
+        ? applyFilters(stocks, { ...deferredFilters, hideLowConfidence: false }, ranking).length - filtered.length
+        : 0,
+    [stocks, deferredFilters, ranking, filtered]
+  )
+
+  const lowConfidenceTotal = useMemo(
+    () => stocks.filter((stock) => valueReading(stock, deferredFilters.methods).lowConfidence === true).length,
+    [stocks, deferredFilters.methods]
+  )
+
   const sorted = useMemo(() => {
     const factor = direction === "asc" ? 1 : -1
     return [...filtered].sort((a, b) =>
@@ -432,6 +452,7 @@ export function Screener({ stocks }: { stocks: Stock[] }) {
             total={stocks.length}
             methodCoverage={methodCoverage}
             signalCoverage={signalCoverage}
+            lowConfidence={lowConfidenceTotal}
             onChange={(next) => {
               setFilters(next)
               // A preset changes what the score means, so lead with the score.
@@ -540,6 +561,21 @@ export function Screener({ stocks }: { stocks: Stock[] }) {
               )}
             </div>
           </div>
+
+          {filters.signals.includes("value") && (filters.hideLowConfidence ? lowConfidenceHidden > 0 : lowConfidenceTotal > 0) && (
+            <p className="text-xs text-muted-foreground" aria-live="polite">
+              {filters.hideLowConfidence
+                ? `${lowConfidenceHidden} stocks with low-confidence valuations are hidden (still ranked). `
+                : `${lowConfidenceTotal} stocks are marked Models disagree. `}
+              <button
+                type="button"
+                onClick={() => setFilters((f) => ({ ...f, hideLowConfidence: !f.hideLowConfidence }))}
+                className="underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              >
+                {filters.hideLowConfidence ? "Show them" : "Hide them"}
+              </button>
+            </p>
+          )}
 
           <ScreenerTable
             stocks={sorted}

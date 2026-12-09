@@ -105,8 +105,9 @@ export default async function NotebookPage({ params }: PageProps<"/research/[not
         ) : (
           <p className="text-muted-foreground">
             This notebook recalculates the numbers shown on the site. The ranking
-            was designed on one stretch of history, then tested once on later
-            months it had never seen. The short version: on unseen data it pointed
+            was designed on one stretch of history, then tested on later
+            months held back from the design (and looked at twice, after the
+            way the four models are combined changed). The short version: on unseen data it pointed
             the right way, but not strongly enough to rule out luck.
           </p>
         )}
