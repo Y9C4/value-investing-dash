@@ -9,8 +9,8 @@
  * the arithmetic the blends were tested with, re-ranked to a percentile.
  *
  * Percentiles rather than the raw numbers because the size of expected alpha
- * is not a forecast (calibration slope 0.17 in development, negative in the
- * holdout: python-api/notebooks/evidence.ipynb, figure 4). A rank is what the
+ * is not a forecast (calibration slope 0.21 in development, negative in the
+ * holdout: python-api/notebooks/evidence.ipynb). A rank is what the
  * evidence supports; a forecast return is not.
  */
 
