@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { breakEvenDrift, bsPrice, evaluate } from "./option-lab.ts"
-import { assumptionsOf, chooseTrades, DRIFT_RETENTION, latestRun, legsLabel, toEngine, toTodaySetup } from "./drift-setups.ts"
+import { assumptionsOf, chooseTrades, DRIFT_RETENTION, latestRun, legsLabel, retainedCurve, toEngine, toTodaySetup } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
@@ -41,6 +41,15 @@ test("the study's drift after the current day is cut to 74%, about that day, and
   assert.deepEqual(setup.driftSe, driftSe)
   const fromStart = toEngine({ ...row, days_elapsed: 0 }, curve)!.setup.curve
   assert.deepEqual(fromStart.map((v) => +v.toFixed(12)), [0, 0.74 * 0.015, 0.74 * 0.015, 0.74 * 0.05].map((v) => +v.toFixed(12)))
+})
+
+test("retainedCurve leaves days up to the current one alone, cuts later ones about it, and is what toEngine uses", () => {
+  const raw = retainedCurve(curve, true, 3)
+  const cut = retainedCurve(curve, true, 1)
+  assert.deepEqual(cut.slice(0, 2), raw.slice(0, 2))
+  assert.ok(Math.abs(cut[2] - (raw[1] + DRIFT_RETENTION * (raw[2] - raw[1]))) < 1e-12)
+  assert.ok(Math.abs(cut[3] - (raw[1] + DRIFT_RETENTION * (raw[3] - raw[1]))) < 1e-12)
+  assert.deepEqual(toEngine({ ...row, days_elapsed: 1 }, curve)!.setup.curve, cut)
 })
 
 test("bear uses deciles 1-2 and the row's own fields", () => {

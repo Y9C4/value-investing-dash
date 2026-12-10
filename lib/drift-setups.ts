@@ -19,6 +19,13 @@ function curveOf(rows: DriftCurvePoint[], bull: boolean): number[] {
   return out
 }
 
+/** The side's study curve with drift after `daysElapsed` cut to DRIFT_RETENTION about that day. */
+export function retainedCurve(rows: DriftCurvePoint[], bull: boolean, daysElapsed: number): number[] {
+  const curve = curveOf(rows, bull)
+  const c0 = curve[daysElapsed]
+  return curve.map((v, d) => (d > daysElapsed ? c0 + DRIFT_RETENTION * (v - c0) : v))
+}
+
 /** Volatility at which Black-Scholes reproduces the price, or null when the price is outside no-arbitrage bounds. */
 function impliedVol(type: OptType, S: number, K: number, r: number, tau: number, price: number): number | null {
   const pvK = K * Math.exp(-r * tau)
@@ -36,7 +43,7 @@ function impliedVol(type: OptType, S: number, K: number, r: number, tau: number,
 
 /** Engine inputs for a stored setup, or null without a chain, price or curve. Later drift is cut to DRIFT_RETENTION. */
 export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
-  const curve = curveOf(curveRows, row.side === "bull")
+  const curve = retainedCurve(curveRows, row.side === "bull", row.days_elapsed)
   const rate = row.rate ?? DEFAULT_RATE
   const entry = Date.parse(row.entry_date)
   // Yahoo's own IV disagrees with the quoted mid by about 10%, which would show up as phantom profit or loss; re-derive it from the mid.
@@ -46,7 +53,6 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
     return iv === null ? [] : [{ expiry, type, strike, bid, ask, iv, openInterest: openInterest ?? 0, volume: volume ?? 0 }]
   })
   if (!row.spot || !quotes.length || curve.length < 2) return null
-  const c0 = curve[row.days_elapsed]
   return {
     setup: {
       spot: row.spot,
@@ -55,7 +61,7 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
       nextReport: row.next_report,
       daysElapsed: row.days_elapsed,
       side: row.side,
-      curve: curve.map((v, d) => (d > row.days_elapsed ? c0 + DRIFT_RETENTION * (v - c0) : v)),
+      curve,
       driftSe: row.drift_se,
       beta: row.beta ?? null,
     },
