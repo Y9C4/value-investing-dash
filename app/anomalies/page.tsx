@@ -375,7 +375,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                 {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
               </p>
               <p>
-                Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself; the option costs are the second hurdle.
+                Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself (the sample is today&rsquo;s index members, which flatters the bullish side); the option costs are the second hurdle.
                 The expected drift covers only the days left until the sell date. It is measured against the average reporting stock in the same quarter, as on the{" "}
                 <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>, because today&rsquo;s S&amp;P 500 members beat the index by about 0.7% per 60 sessions in this sample, a survivorship effect that would not repeat.
               </p>
