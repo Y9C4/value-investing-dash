@@ -29,7 +29,7 @@ function studied(a: Anomaly, results: StudyResult[]): Result | null {
   const asRun = rows.find((r) => r.hypothesis === study.asRun)
   const note =
     asRun?.verdict === "pass" && row.verdict !== "pass"
-      ? `Without hindsight. As first run it passed (t ${asRun.t_stat?.toFixed(2)}), by dropping late reporters.`
+      ? `Without hindsight. The original study passed (t ${asRun.t_stat?.toFixed(2)}) by dropping late reporters.`
       : reading(row, study.predicted)
   return { value: row.value, t: row.t_stat, measure: study.measure, verdict: row.verdict, note }
 }
@@ -63,10 +63,11 @@ export default async function AnomalyResearchPage() {
           Each anomaly is a claim that some public event predicts returns, tested on S&amp;P 500 stocks.
           {tested.length === 5 &&
             (passed === 0
-              ? " Five have a pass or fail test; none passes without hindsight."
-              : ` Five have a pass or fail test; ${passed} passed.`)}
+              ? " Five are judged by a pre-registered pass rule; none passes without hindsight."
+              : ` Five are judged by a pre-registered pass rule; ${passed} passed.`)}
           <Info title="How verdicts are reached" side="bottom" className="ml-1 inline-flex align-text-bottom">
-            A test passes with the claimed sign, t of 3 or more (Harvey, Liu &amp; Zhu 2016) and a large enough sample.
+            The pass rule was fixed before the results were seen: the claimed sign, t of 3 or more (Harvey, Liu &amp; Zhu
+            2016) and a large enough sample.
             Earnings drift is measured differently, as a gap between surprise groups, so its figures are not directly
             comparable.
           </Info>

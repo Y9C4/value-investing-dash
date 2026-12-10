@@ -7,7 +7,7 @@ export type Research = {
   predicted: 1 | -1
   /** The hypothesis that headlines the result. */
   primary: string
-  /** The test as first run, where the headline is a stricter one. */
+  /** The original study's test, where the headline is a stricter one. */
   asRun?: string
   measure: string
   unit: string
@@ -34,7 +34,7 @@ export const RESEARCH: Record<AnomalyId, Research> = {
     ruleNote:
       "An expected date is used only when last year's report was 300 to 430 days earlier. Reports made before entry, or in the session after it, are left out.",
     assessment: [
-      "The test as first run kept only on-time reporters. Nobody knows at entry which reports will be late, so that result used hindsight.",
+      "The original study kept only on-time reporters. Nobody knows at entry which reports will be late, so that result used hindsight.",
       "There is no run-up before the report. The return accrues on the report day and the day after, so the position has to be held through the report.",
       "The effect is little larger than the cost of trading it.",
       "Shares only: options cannot be priced across the report.",
@@ -129,9 +129,9 @@ export function describeRow(r: StudyResult, study: Research): { label: string; d
   }
   const period = /\d{4}-\d{4}$/.exec(r.hypothesis)?.[0]
   const run =
-    study.asRun && r.hypothesis === study.primary ? ", without hindsight" : r.metric.includes("(as tested)") ? ", as first run" : ""
+    study.asRun && r.hypothesis === study.primary ? ", without hindsight" : r.metric.includes("(as tested)") ? ", original study" : ""
   const detail =
-    r.hypothesis === study.primary ? study.measure : r.hypothesis === study.asRun ? "On-time reporters only" : undefined
+    r.hypothesis === study.primary ? study.measure : r.hypothesis === study.asRun ? "On-time reporters only, chosen with hindsight" : undefined
   return {
     label: `Primary test${period ? `, ${period}` : ""}${run}`,
     detail,

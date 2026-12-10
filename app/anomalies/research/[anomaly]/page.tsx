@@ -51,7 +51,11 @@ export default async function AnomalyStudyPage({ params }: Props) {
 
   const costs =
     `Study returns are before costs. A share trade is assumed to cost ${formatPct(ROUND_TRIP, 2)} round trip, including the index hedge` +
-    (anomaly.bear ? `, plus borrow on shorts of ${formatPct(BORROW, 0)} a year (${formatPct(BORROW_HEAVY, 0)} for heavily shorted stocks)` : "") +
+    (!anomaly.bear
+      ? ""
+      : anomaly.id === "short-interest"
+        ? `, plus borrow on shorts of ${formatPct(BORROW_HEAVY, 0)} a year, the rate for heavily shorted stocks (${formatPct(BORROW, 0)} elsewhere)`
+        : `, plus borrow on shorts of ${formatPct(BORROW, 0)} a year`) +
     ". These are cautious judgments, not measurements."
 
   const rule = [
@@ -106,8 +110,8 @@ export default async function AnomalyStudyPage({ params }: Props) {
             Results
             <Info title="Reading the results" side="bottom">
               Effects are returns relative to a benchmark, before costs. A bearish side supports the claim when negative.
-              The primary test passes only with the claimed sign, t of 3 or more and a large enough sample. Other rows
-              are descriptive.
+              The primary test follows a pre-registered rule, fixed before the results were seen: claimed sign, t of 3
+              or more and a large enough sample. Other rows are descriptive.
             </Info>
           </PanelTitle>
           {rows.length > 0 && <PanelMeta>* t of 2 or more · ** t of 3 or more · as of {rows[0].as_of}</PanelMeta>}

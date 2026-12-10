@@ -25,9 +25,9 @@ test("sides predict their own sign; periods keep the study's own years", () => {
 test("the premium's rows say which used hindsight", () => {
   const study = RESEARCH["announcement-premium"]
   const label = (h: string, metric?: string) => describeRow(row(h, metric), study).label
-  assert.equal(label("H-A1", "x (as tested)"), "Primary test, as first run")
+  assert.equal(label("H-A1", "x (as tested)"), "Primary test, original study")
   assert.equal(label("H-A1 no hindsight"), "Primary test, without hindsight")
-  assert.equal(label("H-A1 2021-2026", "x (as tested), 2021-2026"), "Primary test, 2021-2026, as first run")
+  assert.equal(label("H-A1 2021-2026", "x (as tested), 2021-2026"), "Primary test, 2021-2026, original study")
 })
 
 test("a reading separates the wrong sign from a weak t", () => {
