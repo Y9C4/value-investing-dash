@@ -80,7 +80,7 @@ type SortKey = keyof typeof SORTS
 const ASC_FIRST: SortKey[] = ["day", "gap"]
 
 const SPREAD = formatPct(DEFAULTS.spreadFraction, 0)
-// How many setups that pass with plain shares are named under "No setup clears the bar".
+// How many setups that qualify with plain shares are named under "No qualifying setups".
 const SHARES_NAMED = 5
 const TILE_COLS: Record<number, string> = {
   4: "sm:grid-cols-4",
@@ -268,13 +268,13 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
       value: `${sum.tested} of ${sum.open}`,
     },
     {
-      label: "Clear the bar",
-      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs. Out of those with a priced trade. The second line puts the same test to a hedged position in the shares themselves, out of all open setups, since it needs no option quotes.",
+      label: "Qualifying setups",
+      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs. Out of those with a priced trade. Shares: the same test on a hedged share position, out of all open setups; no option quotes are needed, and setups not refreshed in the latest run do not count.",
       value: (
         <>
           {sum.edge} of {sum.tested}
           <span className="block text-sm text-muted-foreground">
-            {sharePass.length} of {sum.open} with plain shares
+            Shares: {sharePass.length} of {sum.open}
           </span>
         </>
       ),
@@ -383,17 +383,27 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
 
           {sum.tested > 0 && sum.edge === 0 && (
             <section aria-labelledby="no-edge" className="flex max-w-3xl flex-col gap-1.5 rounded-lg border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
-              <h3 id="no-edge" className="font-medium text-foreground">No setup clears the bar today</h3>
-              <p>
-                The bar is that a setup&rsquo;s best trade has a positive expected return after costs, and that the study&rsquo;s drift still covers the round-trip costs on its own at the low end of its 95% range.
-                {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
-              </p>
+              <h3 id="no-edge" className="flex items-center gap-1 font-medium text-foreground">
+                No qualifying setups today
+                <Info title="Qualifying setups" side="bottom">
+                  <span className="block">
+                    A setup qualifies when its best trade has a positive expected return after costs and the study&rsquo;s drift still covers the round-trip costs on its own at the low end of its 95% range.
+                    {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
+                  </span>
+                  <span className="mt-2 block">Plain shares are charged {formatPct(ROUND_TRIP, 2)} round trip, plus borrow on shorts.</span>
+                  <span className="mt-2 block">
+                    Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself (the sample is today&rsquo;s index members, which flatters the bullish side); the option costs are the second hurdle.
+                    The expected drift covers only the days left until the sell date. It is measured against the average reporting stock in the same quarter, as on the{" "}
+                    <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>, because today&rsquo;s S&amp;P 500 members beat the index by about 0.7% per 60 sessions in this sample, a survivorship effect that would not repeat.
+                  </span>
+                </Info>
+              </h3>
               <p>
                 {sharePass.length === 0 ? (
-                  `Plain shares don’t clear it either at these costs (${formatPct(ROUND_TRIP, 2)} round trip, plus borrow on shorts).`
+                  "Plain shares: none qualify either."
                 ) : (
                   <>
-                    Plain shares do clear it for{" "}
+                    Qualifying with plain shares:{" "}
                     {sharePass.slice(0, SHARES_NAMED).map(({ ticker }, i) => (
                       <Fragment key={ticker}>
                         {i > 0 && ", "}
@@ -403,11 +413,6 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     {sharePass.length > SHARES_NAMED && ` and ${sharePass.length - SHARES_NAMED} more`}.
                   </>
                 )}
-              </p>
-              <p>
-                Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself (the sample is today&rsquo;s index members, which flatters the bullish side); the option costs are the second hurdle.
-                The expected drift covers only the days left until the sell date. It is measured against the average reporting stock in the same quarter, as on the{" "}
-                <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>, because today&rsquo;s S&amp;P 500 members beat the index by about 0.7% per 60 sessions in this sample, a survivorship effect that would not repeat.
               </p>
             </section>
           )}
