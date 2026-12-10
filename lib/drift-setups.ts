@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { pooledPath } from "./drift-paths.ts"
-import { bsPrice, cautiousReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { breakEvenDrift, bsPrice, cautiousReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -90,6 +90,11 @@ export type Choice = {
   best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "score" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
   /** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
   cautiousReturn: number | null
+  /** The abnormal return to the exit at which expected return is zero; null outside ±50%. */
+  breakEven: number | null
+  /** The study's expected abnormal return over that span, and its standard error if known. */
+  studyDrift: number
+  driftSe: number | null
 }
 
 /** Why a kind has no recommended trade: no candidate is liquid enough, or the liquid ones carry assignment risk. */
@@ -111,8 +116,16 @@ export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Rec
       const pick = pickRecommended(ranked)
       if (!pick) return [kind, ranked.some((c) => c.best.liquidity >= 40) ? "assignment risk" : "thin quotes"]
       const { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity } = pick.best
-      const cautious = cautiousReturn(input.setup, pick, assumptions)
-      return [kind, { structure: pick.structure, expiry: pick.expiry, legs: pick.legs, best: { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity }, cautiousReturn: cautious }]
+      const { setup } = input
+      const day = setup.daysElapsed + h
+      return [kind, {
+        structure: pick.structure, expiry: pick.expiry, legs: pick.legs,
+        best: { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity },
+        cautiousReturn: cautiousReturn(setup, pick, assumptions),
+        breakEven: breakEvenDrift(setup, pick, assumptions),
+        studyDrift: setup.curve[day] - setup.curve[setup.daysElapsed],
+        driftSe: setup.driftSe?.[day] ?? null,
+      }]
     }),
   ) as Record<TradeKind, Slot>
 }

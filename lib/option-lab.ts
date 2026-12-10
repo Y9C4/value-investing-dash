@@ -38,8 +38,18 @@ export type Assumptions = {
 
 export const EARNINGS_FLAG = "spans next earnings (estimated)"
 
-/** The first leg is the near-the-money one: its volatility drives the stock's modelled moves. */
-export type Leg = { type: OptType; strike: number; qty: 1 | -1; bid: number; ask: number; iv: number; openInterest: number }
+/** The first leg is the near-the-money one: its `atm` (else `iv`) sets the stock's volatility. */
+export type Leg = {
+  type: OptType
+  strike: number
+  qty: 1 | -1
+  bid: number
+  ask: number
+  iv: number
+  openInterest: number
+  /** The expiry's at-the-money implied volatility, the base of the realised/implied ratio. */
+  atm?: number
+}
 export type Parts = { carry: number; cash: number; market: number; drift: number; costs: number }
 /** Expected P&L per share by Greek, from entry Greeks; residual is what they do not explain. Plus `Parts.costs`, it sums to net. */
 export type GreekParts = { delta: number; gamma: number; theta: number; vega: number; residual: number }
@@ -314,7 +324,7 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
   const { spot: S, rate: r, daysElapsed: da, curve } = setup
   const entryDay = dayOf(setup.entryDate)
   const t = (exitDay - entryDay) / 365
-  const sig = clampRvRatio(A.rvRatio) * legs[0].iv
+  const sig = clampRvRatio(A.rvRatio) * (legs[0].atm ?? legs[0].iv)
   const s = sig * Math.sqrt(t)
   setNodes(s)
   const tau = (expiryDay - exitDay) / 365
@@ -487,7 +497,14 @@ export function holdCurve(setup: Setup, legs: Leg[], expiry: string, assumptions
   return buildCurve(setup, legs, eDay, validHolds(setup, eDay), withDefaults(assumptions))
 }
 
-const toLeg = (q: Quote, qty: 1 | -1): Leg => ({ type: q.type, strike: q.strike, qty, bid: q.bid, ask: q.ask, iv: q.iv, openInterest: q.openInterest })
+const toLeg = (q: Quote, qty: 1 | -1, atm: number | undefined): Leg => ({ type: q.type, strike: q.strike, qty, bid: q.bid, ask: q.ask, iv: q.iv, openInterest: q.openInterest, atm })
+
+/** Call/put mean IV at the strike nearest spot, else the IV of the nearest quote. */
+function atmIvOf(qs: Record<OptType, Quote[]>, spot: number): number | undefined {
+  const near = [...qs.C, ...qs.P].reduce<Quote | undefined>((a, b) => (!a || Math.abs(b.strike - spot) < Math.abs(a.strike - spot) ? b : a), undefined)
+  const twin = near && qs[near.type === "C" ? "P" : "C"].find((q) => q.strike === near.strike)
+  return near && (twin ? (near.iv + twin.iv) / 2 : near.iv)
+}
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 const name = (c: Candidate) => `${c.structure} ${c.legs.map((l) => `$${l.strike}`).join("/")}, ${+c.expiry.slice(8)} ${MONTHS[+c.expiry.slice(5, 7) - 1]}`
@@ -506,6 +523,28 @@ export function cautiousReturn(setup: Setup, c: { legs: Leg[]; expiry: string; b
   const curve = [...setup.curve]
   curve[day] -= (setup.side === "bull" ? 1 : -1) * Z_CAUTIOUS * se
   return evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions).expectedReturn
+}
+
+/** The abnormal return to the exit at which expected return after costs is zero; null past ±50%. */
+export function breakEvenDrift(setup: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, assumptions: Partial<Assumptions> = {}): number | null {
+  const from = setup.curve[setup.daysElapsed]
+  const day = setup.daysElapsed + c.best.h
+  const f = (drift: number) => {
+    const curve = [...setup.curve]
+    curve[day] = from + drift
+    return evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions).expectedReturn
+  }
+  let lo = -0.5
+  let hi = 0.5
+  const fLo = f(lo)
+  const fHi = f(hi)
+  if (!Number.isFinite(fLo) || !Number.isFinite(fHi) || fLo * fHi > 0) return null
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2
+    if ((f(mid) > 0) === (fLo > 0)) lo = mid
+    else hi = mid
+  }
+  return (lo + hi) / 2
 }
 
 /** A trade has an edge only if it still earns after costs with the drift at the cautious end. */
@@ -568,6 +607,7 @@ export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assum
     const T = (eDay - entryDay) / 365
     const holds = validHolds(setup, eDay)
     if (T <= 0 || !holds.length) continue
+    const atm = atmIvOf(qs, setup.spot)
 
     const add = (structure: Structure, legs: Leg[]) => {
       const entry = legs.reduce((sum, l) => sum + (l.qty > 0 ? l.ask : -l.bid), 0)
@@ -590,18 +630,18 @@ export function search(setup: Setup, quotes: Quote[], assumptions: Partial<Assum
         const further = list.filter((q) => dir * (q.strike - a.strike) > 0)
         if (!further.length) continue
         for (const k of [0.5, 1, 1.5]) {
-          const target = setup.spot * Math.exp(dir * k * a.iv * Math.sqrt(T))
+          const target = setup.spot * Math.exp(dir * k * (atm ?? a.iv) * Math.sqrt(T))
           const b = further.reduce((x, y) => (Math.abs(y.strike - target) < Math.abs(x.strike - target) ? y : x))
           const key = `${a.strike}/${b.strike}`
           if (seen.has(key)) continue
           seen.add(key)
-          add(structure, [toLeg(a, qty), toLeg(b, qty === 1 ? -1 : 1)])
+          add(structure, [toLeg(a, qty, atm), toLeg(b, qty === 1 ? -1 : 1, atm)])
         }
       }
     }
 
     const main = bull ? qs.C : qs.P
-    for (const a of nearest(main)) add(bull ? "call" : "put", [toLeg(a, 1)])
+    for (const a of nearest(main)) add(bull ? "call" : "put", [toLeg(a, 1, atm)])
     verticals(main, bull ? "bull call spread" : "bear put spread", 1, bull ? 1 : -1)
     verticals(bull ? qs.P : qs.C, bull ? "bull put spread" : "bear call spread", -1, bull ? -1 : 1)
   }

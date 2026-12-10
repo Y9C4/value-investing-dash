@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { ANNUALISE, DEFAULTS, EARNINGS_FLAG, RV_RATIO_MAX, RV_RATIO_MIN, addSessions, bsPrice, cautiousReturn, clampRvRatio, evaluate, growthPerSession, hasEdge, holdCurve, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
+import { ANNUALISE, DEFAULTS, EARNINGS_FLAG, RV_RATIO_MAX, RV_RATIO_MIN, addSessions, breakEvenDrift, bsPrice, cautiousReturn, clampRvRatio, evaluate, growthPerSession, hasEdge, holdCurve, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
 import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
 
 const SPOT = 100
@@ -496,4 +496,69 @@ test("sd of a deep in-the-money call matches the lognormal standard deviation of
   const s = 0.3 * Math.sqrt(t)
   const direct = (SPOT * Math.exp(RATE * t) * Math.sqrt(Math.exp(s * s) - 1)) / r.entryCost
   assert.ok(Math.abs(r.sd / direct - 1) < 0.01, `${r.sd} vs ${direct}`)
+})
+
+const Z90 = 1.2815515655446004
+// The stock's modelled sigma, read back from the 10th-90th percentile spread of the exit price.
+const modelledSigma = (r: ReturnType<typeof evaluate>) => Math.log(r.exitPrice[2] / r.exitPrice[0]) / (2 * Z90 * Math.sqrt(years(r.exitDate)))
+
+test("the stock's modelled volatility follows the leg's at-the-money IV when it has one, else its own IV", () => {
+  const expiry = "2027-03-19"
+  const skewed = leg("C", 115, 1, expiry, 0.45)
+  const sigma = (l: Leg, rvRatio = 0.97) => modelledSigma(evaluate(setup(), [l], expiry, 10, { rvRatio, hedgeMarket: true }))
+  assert.ok(Math.abs(sigma(skewed) - 0.97 * 0.45) < 1e-9)
+  assert.ok(Math.abs(sigma({ ...skewed, atm: 0.3 }) - 0.97 * 0.3) < 1e-9)
+  assert.ok(Math.abs(sigma({ ...skewed, atm: 0.3 }, 1.2) - 1.05 * 0.3) < 1e-9)
+  assert.deepEqual(evaluate(setup(), [{ ...skewed, atm: 0.45 }], expiry, 10), evaluate(setup(), [skewed], expiry, 10))
+})
+
+test("search gives every leg its expiry's ATM IV from eligible quotes", () => {
+  const expiry = "2027-03-19"
+  const quotes = [
+    quote(expiry, "C", 100, {}, 0.3), quote(expiry, "P", 100, {}, 0.32),
+    quote(expiry, "C", 110, {}, 0.45), quote(expiry, "C", 105, {}, 0.38), quote(expiry, "P", 95, {}, 0.4), quote(expiry, "P", 90, {}, 0.45),
+  ]
+  const atms = (qs: Quote[]) => new Set(search(setup(), qs).candidates.flatMap((c) => c.legs.map((l) => l.atm)))
+  assert.deepEqual([...atms(quotes)].map((x) => +x!.toFixed(9)), [0.31])
+  // an ineligible put at the money drops out, so the nearest eligible quote is the call alone
+  assert.deepEqual([...atms([{ ...quotes[1], openInterest: 1 }, ...quotes.filter((_, i) => i !== 1)])], [0.3])
+  assert.deepEqual([...atms([quote(expiry, "C", 100, {}, 0.3), quote(expiry, "P", 105, {}, 0.5)])], [0.3])
+})
+
+const driftCase = (side: "bull" | "bear") => {
+  const s = setup({ side, curve: flat.map((_, d) => (side === "bull" ? 0.002 : -0.002) * d), driftSe: flat.map(() => 0.01) })
+  const opts = { hedgeMarket: true }
+  return { s, opts, found: search(s, fullChain("2027-03-19"), opts).candidates }
+}
+const atDrift = (s: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, drift: number, opts: object) => {
+  const curve = [...s.curve]
+  curve[s.daysElapsed + c.best.h] = s.curve[s.daysElapsed] + drift
+  return evaluate({ ...s, curve }, c.legs, c.expiry, c.best.h, opts).expectedReturn
+}
+
+test("the break-even drift is where the expected return crosses zero, rising for bull and falling for bear structures", () => {
+  for (const side of ["bull", "bear"] as const) {
+    const { s, opts, found } = driftCase(side)
+    let solved = 0
+    for (const c of found) {
+      const be = breakEvenDrift(s, c, opts)
+      if (be === null) continue
+      solved++
+      assert.ok(Math.abs(atDrift(s, c, be, opts)) < 1e-6, `${side} ${c.structure}`)
+      const [below, above] = [atDrift(s, c, be - 0.01, opts), atDrift(s, c, be + 0.01, opts)]
+      assert.ok(side === "bull" ? below < 0 && above > 0 : below > 0 && above < 0, `${side} ${c.structure}`)
+    }
+    assert.ok(solved >= found.length / 2, `${side}: ${solved} of ${found.length}`)
+  }
+  const { s, opts, found } = driftCase("bear")
+  assert.ok(breakEvenDrift(s, found.find((c) => c.structure === "put")!, opts)! < 0)
+})
+
+test("the break-even drift is null when no drift within 50% reaches zero, or the return is not a number", () => {
+  const expiry = "2027-03-19"
+  const cand = (l: Leg) => ({ legs: [l], expiry, best: { h: 10 } })
+  const overpriced = { ...leg("C", 200, 1, expiry), bid: 5, ask: 6 }
+  const free = { ...leg("C", 50, 1, expiry), bid: 0.01, ask: 0.02 }
+  for (const l of [overpriced, free]) assert.equal(breakEvenDrift(setup(), cand(l), { hedgeMarket: true }), null)
+  assert.equal(breakEvenDrift(setup({ beta: null }), cand(leg("C", 100, 1, expiry))), null)
 })

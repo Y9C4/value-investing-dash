@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { bsPrice } from "./option-lab.ts"
+import { breakEvenDrift, bsPrice, evaluate } from "./option-lab.ts"
 import { assumptionsOf, chooseTrades, latestRun, legsLabel, toEngine, toTodaySetup } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
@@ -110,6 +110,23 @@ test("chooseTrades prices with the stock's own vol ratio, and with the default w
   assert.equal(ret(row), ret({ ...row, rv_ratio: 0.97 }))
   assert.notEqual(ret({ ...row, rv_ratio: 0.9 }), ret({ ...row, rv_ratio: 0.97 }))
   assert.equal(ret({ ...row, rv_ratio: 0.5 }), ret({ ...row, rv_ratio: 0.85 }))
+})
+
+test("each choice carries the study's drift to its exit, that drift's standard error and the break-even drift", () => {
+  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
+  const driftSe = Array.from({ length: 61 }, (_, d) => (d > 1 ? 0.0005 * d : null))
+  const r = { ...row, days_elapsed: 1, drift_se: driftSe }
+  const choice = chooseTrades(r, long)?.any
+  assert.ok(choice && typeof choice === "object")
+  const { setup } = toEngine(r, long)!
+  const day = 1 + choice.best.h
+  assert.equal(choice.studyDrift, setup.curve[day] - setup.curve[1])
+  assert.ok(choice.studyDrift > 0)
+  assert.equal(choice.driftSe, driftSe[day])
+  assert.equal(choice.breakEven, breakEvenDrift(setup, choice, assumptionsOf(r)))
+  assert.ok(choice.breakEven !== null && Math.abs(evaluate({ ...setup, curve: setup.curve.map((v, d) => (d === day ? setup.curve[1] + choice.breakEven! : v)) }, choice.legs, choice.expiry, choice.best.h, assumptionsOf(r)).expectedReturn) < 1e-6)
+  const noSe = chooseTrades({ ...r, drift_se: null }, long)?.any
+  assert.ok(noSe && typeof noSe === "object" && noSe.driftSe === null && noSe.studyDrift === choice.studyDrift)
 })
 
 test("toTodaySetup drops the chain and drift_se and keeps the choices", () => {
