@@ -385,8 +385,8 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
               </p>
               <p>
                 Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself; the option costs are the second hurdle.
-                The drift is measured against the S&amp;P 500, so it is smaller than the{" "}
-                <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>&rsquo;s figure, which is measured against the average reporting stock.
+                The expected drift covers only the days left until the sell date and is measured against the S&amp;P 500, the hedge; the{" "}
+                <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>&rsquo;s side tables measure the full window against the average reporting stock, so the figures differ.
               </p>
             </section>
           )}
