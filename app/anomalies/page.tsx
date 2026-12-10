@@ -57,7 +57,7 @@ const NO_TRADE: Record<string, string> = {
 }
 
 type Row = { setup: TodaySetup["setup"]; kind: RowKind; best?: Choice; signal: Signal; why?: string }
-const RANK = { edge: 0, noedge: 1, contradicted: 2, none: 3 }
+const RANK = { edge: 0, noedge: 1, none: 2 }
 
 // Drift the trade needs beyond what the study expects; smaller is closer to an edge.
 const gapOf = (r: Row) => {
@@ -69,11 +69,10 @@ const byGap = (a: Row, b: Row) => {
   return x === y ? 0 : x < y ? -1 : 1
 }
 
-// Contradicted rows carry no figures, so they sort last whichever way a column runs.
 const SORTS = {
-  ret: (r: Row) => (r.kind === "contradicted" ? undefined : r.best?.best.expectedReturn),
-  pop: (r: Row) => (r.kind === "contradicted" ? undefined : r.best?.best.probProfit),
-  gap: (r: Row) => (r.kind === "contradicted" ? undefined : gapOf(r)),
+  ret: (r: Row) => r.best?.best.expectedReturn,
+  pop: (r: Row) => r.best?.best.probProfit,
+  gap: gapOf,
   day: (r: Row) => r.setup.days_elapsed,
 }
 type SortKey = keyof typeof SORTS
@@ -84,7 +83,6 @@ const KEPT = formatPct(DRIFT_RETENTION, 0)
 const TILE_COLS: Record<number, string> = {
   4: "sm:grid-cols-4",
   5: "sm:grid-cols-3 xl:grid-cols-5 max-xl:[&>div:last-child]:col-span-2",
-  6: "sm:grid-cols-3 2xl:grid-cols-6",
 }
 
 const LEGEND = [
@@ -96,7 +94,6 @@ const LEGEND = [
   ["Drift needed", "The stock's return against the S&P 500 by the sell date at which the drift alone just covers the trade's round-trip costs, with what the study expects underneath."],
   ["Chance", "The model's chance that the trade sells for more than it cost."],
   ["Range", "The 10th to 90th percentile outcome: one in ten does worse than the first figure, one in ten better than the second."],
-  ["Contradicted", "Price has moved against the signal by more than one standard deviation of the stock's normal movement since the report, so no trade is recommended. A warning tag starts at half a deviation. These thresholds are our judgement, not published rules."],
   ["Spans next earnings", "The option outlives the next report (its date is estimated), so its implied volatility includes a jump premium the model does not price separately."],
 ]
 
@@ -229,7 +226,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
         vol: vols.get(setup.ticker) ?? (typeof any === "object" ? any.legs[0].iv : null),
         reaction: reactions.get(setup.ticker),
       })
-      const status = rowKind({ signal, best, stale })
+      const status = rowKind({ best, stale })
       const why = best && stale ? `quotes from ${shortDate.format(new Date(setup.fetched_at))} were not refreshed in the latest run` : typeof slot === "string" ? NO_TRADE[slot] : (setup.note && NO_TRADE[setup.note]) || setup.note || "no usable option quotes"
       return { setup, best, signal, kind: status, why: status === "none" ? why : undefined }
     })
@@ -238,12 +235,11 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const shown = rows
     .filter((r) => r.kind !== "none")
     .sort((a, b) => {
-      if (!value) return RANK[a.kind] - RANK[b.kind] || (a.kind === "contradicted" ? b.signal.z! - a.signal.z! : a.kind === "noedge" ? byGap(a, b) : byReturn(a, b))
+      if (!value) return RANK[a.kind] - RANK[b.kind] || (a.kind === "noedge" ? byGap(a, b) : byReturn(a, b))
       const [x, y] = [value(a), value(b)]
       if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1
       return (sortDir === "asc" ? 1 : -1) * (x - y)
     })
-  const vetoed = shown.filter((r) => r.kind === "contradicted")
   const untradable = rows.filter((r) => r.kind === "none").sort((a, b) => (sortKey === "day" ? (sortDir === "asc" ? 1 : -1) * (a.setup.days_elapsed - b.setup.days_elapsed) : 0))
 
   const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
@@ -260,20 +256,13 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     {
       label: "With liquid options",
       info: "Setups with at least one tradable option or spread. The rest are in the 'No tradable trade' list below the table.",
-      value: `${sum.standing} of ${sum.open}`,
+      value: `${sum.tested} of ${sum.open}`,
     },
     {
       label: "Clear the bar",
-      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs, and whose price has not moved against the signal. Out of those with a priced trade and a signal still standing.",
+      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs. Out of those with a priced trade.",
       value: `${sum.edge} of ${sum.tested}`,
     },
-    ...(sum.contradicted
-      ? [{
-          label: "Contradicted",
-          info: "Setups where the price has moved against the signal by more than one standard deviation of the stock's usual movement since the report. No trade is recommended. The threshold is a judgement call, not a published rule.",
-          value: String(sum.contradicted),
-        }]
-      : []),
     {
       label: "Drift needed vs expected",
       info: `The median, over setups with a priced trade, of the drift the best trade needs by its sell date for the drift alone to cover its costs, against the drift the study expects over the same days (the study's figure cut to ${KEPT}). Both are against the S&P 500; for a bearish setup a fall counts as positive.`,
@@ -421,7 +410,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {shown.filter((r) => r.kind !== "contradicted").map(({ setup: s, best, kind: state, signal }) => {
+                  {shown.map(({ setup: s, best, kind: state, signal }) => {
                     const r = best!.best
                     const edge = state === "edge"
                     const gap = driftGap(s.side, best!)
@@ -470,23 +459,6 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                 </TableBody>
               </Table>
             </div>
-            {vetoed.length > 0 && (
-              <Table className="border-t border-border [&_td]:px-2">
-                <TableBody>
-                  {vetoed.map(({ setup: s, signal }) => (
-                    <TableRow key={`${s.ticker}-${s.report_date}`} className="relative text-muted-foreground">
-                      <StockCell s={s} />
-                      <DayCell days={s.days_elapsed} />
-                      <TableCell className="w-full whitespace-normal">
-                        <span className="mr-2 rounded border border-overvalued px-1 text-xs text-overvalued">Contradicted</span>
-                        {formatSignedPct(s.drift_to_date, 1)} since the report, {signal.z!.toFixed(1)} standard deviations against. No trade.
-                        <Info title="No trade recommended" side="bottom" className="relative z-10 ml-1 inline-block align-text-bottom">{signal.reason}.</Info>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
             {untradable.length > 0 && (
               <details className="border-t border-border">
                 <summary className="cursor-pointer px-4 py-2.5 text-sm text-muted-foreground hover:text-foreground">No tradable trade ({untradable.length})</summary>

@@ -191,8 +191,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
   // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
   const rec = useMemo(() => pickRecommended(list), [list])
   const cautious = useMemo(() => (rec ? cautiousDriftReturn(setup, rec, assumptions) : null), [rec, setup, assumptions])
-  const contradicted = signal.status === "contradicted"
-  const edge = rec !== null && !contradicted && hasEdge(rec.best.expectedReturn, cautious)
+  const edge = rec !== null && hasEdge(rec.best.expectedReturn, cautious)
   const breakEven = useMemo(() => (rec && !edge ? breakEvenDrift(setup, rec, assumptions) : null), [rec, edge, setup, assumptions])
   const studyDrift = rec ? setup.curve[setup.daysElapsed + rec.best.h] - setup.curve[setup.daysElapsed] : 0
   const studySe = (rec && setup.driftSe?.[setup.daysElapsed + rec.best.h]) ?? null
@@ -328,12 +327,12 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                   const b = c.best
                   const cell = { cand: c, r: b }
                   return (
-                    <TableRow key={key(c)} aria-selected={isSel(cell)} className={cn("relative font-figure", c.recommended && !contradicted && "bg-primary/10", isSel(cell) && "shadow-[inset_3px_0_0_var(--foreground)]")}>
+                    <TableRow key={key(c)} aria-selected={isSel(cell)} className={cn("relative font-figure", c.recommended && "bg-primary/10", isSel(cell) && "shadow-[inset_3px_0_0_var(--foreground)]")}>
                       <TableCell className="font-sans">
                         <button type="button" onClick={() => setPicked({ id: key(c), h: b.h })} className="text-left font-medium after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-foreground">
                           {c.structure}
                         </button>
-                        {c.recommended && !contradicted && <span className="ml-2 rounded border border-primary px-1 text-[10px] text-primary">recommended</span>}
+                        {c.recommended && <span className="ml-2 rounded border border-primary px-1 text-[10px] text-primary">recommended</span>}
                       </TableCell>
                       <TableCell className="font-sans">{legsLabel(c.legs)}</TableCell>
                       <TableCell>{fmtDate(c.expiry)}</TableCell>
@@ -572,20 +571,14 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
             <PanelTitle>
               Verdict
               <Info title="How the verdict is set" side="bottom">
-                A trade is dropped when the price since the report has moved against the signal by more than one standard deviation of the stock&rsquo;s usual movement over that many days (its one-year realised volatility), and flagged when it is past half a standard deviation or when the first reaction to the report went the other way in the first five days. These thresholds are judgement calls, not published rules.
+                A note appears when the price since the report has moved against the signal by more than half a standard deviation of the stock&rsquo;s usual movement over that many days (its one-year realised volatility), or when the first reaction to the report went the other way in the first five days. Neither changes the verdict: in the 2015-26 study the drift still to come did not depend on the drift already seen, and setups whose first reaction went the other way drifted as much as the rest.
               </Info>
             </PanelTitle>
-            <PanelMeta>{contradicted ? "contradicted" : !rec ? "not recommended" : !edge ? "no edge" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
+            <PanelMeta>{!rec ? "not recommended" : !edge ? "no edge" : sel && same(sel, recCell) ? "recommended" : sel && same(sel, optimal) ? (sel.r.expectedReturn > 0 ? "best overall" : "least bad") : sel ? daysLabel(sel.r.h) : ""}</PanelMeta>
           </PanelHeader>
           <PanelBody className="flex flex-col gap-4">
-            {contradicted && (
-              <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-                <span className="font-medium text-overvalued">Contradicted: no trade recommended.</span> {signal.reason}.
-                {rec && " The trades below show what the model would otherwise pick."}
-              </p>
-            )}
-            {!contradicted && !rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
-            {!contradicted && rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), {rec.best.expectedReturn <= 0
+            {!rec && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No tradable {kindText}trade: every {kindText}candidate fails liquidity or carries assignment risk. Click a cell to inspect one anyway.</p>}
+            {rec && !edge && <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No edge: the best tradable {kindText}trade, {legsLabel(rec.legs)}, {fmtDate(rec.expiry)} ({rec.structure}), {rec.best.expectedReturn <= 0
                 ? <>is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs.</>
                 : cautious === null
                   ? <>has no confidence interval on its drift yet.</>

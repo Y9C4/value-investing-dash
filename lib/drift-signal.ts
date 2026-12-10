@@ -3,20 +3,16 @@ import { formatSignedPct } from "./format.ts"
 export type Warning = { label: string; detail: string }
 
 export type Signal = {
-  status: "ok" | "contradicted"
   /** Standard deviations the price has moved against the setup; null when it cannot be measured. */
   z: number | null
   warnings: Warning[]
-  /** Set when status is "contradicted". */
-  reason: string | null
 }
 
-// Judgement calls, not literature thresholds: no published rule says when wrong-way drift vetoes.
-const CONTRADICTED_Z = 1
+// 0.5 sets the note only: a veto on moves against the signal was tested and not supported (see the Research page).
 const WARNING_Z = 0.5
 const REACTION_DAYS = 5
 
-/** Has price moved against the setup by more than its noise? Missing inputs veto nothing. */
+/** How far price has moved against the setup, in its own noise, and the notes that follow. Missing inputs give no z. */
 export function assessSignal(s: {
   side: "bull" | "bear"
   daysElapsed: number
@@ -29,14 +25,11 @@ export function assessSignal(s: {
   const against = typeof s.driftToDate === "number" ? (bull ? -s.driftToDate : s.driftToDate) : NaN
   const z = sd > 0 && Number.isFinite(sd) && Number.isFinite(against) ? against / sd : null
   const warnings: Warning[] = []
-  let reason: string | null = null
 
-  if (z !== null && z > CONTRADICTED_Z) {
-    reason = `Price has moved against the signal: ${formatSignedPct(s.driftToDate, 1)} since the report, ${z.toFixed(1)} standard deviations against a ${bull ? "bullish" : "bearish"} setup; the drift this trade needs has not shown up`
-  } else if (z !== null && z > WARNING_Z) {
+  if (z !== null && z > WARNING_Z) {
     warnings.push({
       label: "price moving against the signal",
-      detail: `${formatSignedPct(s.driftToDate, 1)} since the report, ${z.toFixed(1)} standard deviations against a ${bull ? "bullish" : "bearish"} setup. Beyond 1.0 the trade is dropped.`,
+      detail: `${formatSignedPct(s.driftToDate, 1)} since the report, ${z.toFixed(1)} standard deviations against a ${bull ? "bullish" : "bearish"} setup. In the 2015-26 study, setups that had moved this far against the signal drifted as much afterwards as the rest, so it is a note, not a reason to skip.`,
     })
   }
   if (typeof s.reaction === "number" && s.daysElapsed <= REACTION_DAYS && (bull ? s.reaction < 0 : s.reaction > 0)) {
@@ -45,5 +38,5 @@ export function assessSignal(s: {
       detail: "The stock moved the opposite way from its earnings surprise around the report. In this study such setups drifted about as much as the rest, so treat it as a note rather than a reason to skip.",
     })
   }
-  return { status: reason ? "contradicted" : "ok", z, warnings, reason }
+  return { z, warnings }
 }
