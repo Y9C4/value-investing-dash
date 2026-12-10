@@ -1,5 +1,5 @@
 """Five anomalies' matches and studies (drift.signals, study_results, study_curves); anomaly_local.py runs the two that need caches.
-Curves are mean abnormal return vs the universe at days 0..H, from the study's entry close: drift = curve[d] - curve[days_elapsed]."""
+Curves are mean abnormal return vs the universe at days 0..H, from the study's entry close (0 before it): drift = curve[d] - curve[days_elapsed]."""
 
 from __future__ import annotations
 
@@ -130,7 +130,9 @@ def group(label: str, quarter: pd.Series, x: np.ndarray) -> Group:
 def rebase(ev: pd.DataFrame, horizon: int, entry: int) -> np.ndarray:
     """ed.attach_paths' path_nan (days -1..60) as days 0..horizon, measured from the close of day `entry`."""
     p = np.vstack(ev.path_nan)
-    return p[:, 1:horizon + 2] - p[:, [entry + 1]]
+    x = p[:, 1:horizon + 2] - p[:, [entry + 1]]
+    x[:, :entry] = x[:, [entry]]  # nothing before the entry close is earned
+    return x
 
 
 def trade_paths(px: pd.DataFrame, w: pd.DataFrame) -> np.ndarray:

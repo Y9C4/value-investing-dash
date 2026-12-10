@@ -131,7 +131,7 @@ def test_curve_and_se_are_indexed_from_the_event_day_and_measured_from_the_entry
     a[99], a[100], a[101] = 0.1, 0.2, 0.01  # days 0, 1, 2 of an event on session 100
     p = ed.abnormal_returns(market({"A": a}))
     ev = ed.attach_paths(p, pd.DataFrame({"ticker": ["A"], "date": [DATES[100]]}))
-    assert np.allclose(sig.rebase(ev, 3, 1)[0], [-0.2, 0, 0.01, 0.01])  # entry at the close of day 1
+    assert np.allclose(sig.rebase(ev, 3, 1)[0], [0, 0, 0.01, 0.01])  # entry at the close of day 1
     assert np.allclose(sig.rebase(ev, 3, 0)[0], [0, 0.2, 0.21, 0.21])
 
     g = sig.Group("g", np.array([[0, 0.1, 0.2, np.nan], [0, 0.3, np.nan, np.nan]]), np.array([0, 1]))
@@ -139,6 +139,17 @@ def test_curve_and_se_are_indexed_from_the_event_day_and_measured_from_the_entry
     se = g.se(0)
     assert se[0] is None and np.isclose(se[1], 0.1) and se[2:] == [None, None]  # one quarter has no SE
     assert g.se(1) == [None] * 4
+
+
+def test_a_day_0_match_does_not_earn_the_session_before_the_studys_entry():
+    def path(*days):  # days -1, 0, 1, ... then closed
+        return np.r_[days, np.full(62 - len(days), np.nan)]
+
+    ev = pd.DataFrame({"path_nan": [path(0, 0.05, 0.10, 0.12), path(0, 0.05, -0.20, -0.17), path(0, 0.05)]})
+    x = sig.rebase(ev, 2, 1)  # the study enters at the day 1 close
+    assert (x[:2, :2] == 0).all() and np.isnan(x[2]).all()  # a window closed before the entry stays out
+    g = sig.Group("g", x[:2], np.array([0, 1]))
+    assert np.isclose(g.curve()[2] - g.curve()[0], 0.025) and g.se(0)[2] == g.se(1)[2]
 
 
 # ---------------------------------------------------------------------------- sides
@@ -158,7 +169,7 @@ def test_price_shocks_buy_the_big_drop_and_sell_the_big_rise(monkeypatch):
     assert (got["DROP"]["side"], got["DROP"]["grp"], got["DROP"]["detail"]) == ("bull", "decile 1", f"Fell 30.0% on {sig.day_month(DATES[196])} with no earnings report")
     assert (got["RISE"]["side"], got["RISE"]["grp"]) == ("bear", "decile 10")
     assert got["DROP"]["days_elapsed"] == 3 and got["DROP"]["entry_date"] == NEXT and got["DROP"]["chain"]
-    assert len(got["DROP"]["curve"]) == 21 and got["DROP"]["curve"][1] == 0
+    assert len(got["DROP"]["curve"]) == 21 and got["DROP"]["curve"][:2] == [0, 0]
     assert got["DROP"]["next_report"] == date(2027, 2, 10) and not got["DROP"]["next_report_estimated"]
     assert [r[1] for r in results] == ["H2", "bull", "bear", "H2 2015-2020", "H2 2021-2026"]
     assert {c[1] for c in curves} == {"decile 1", "decile 10"}

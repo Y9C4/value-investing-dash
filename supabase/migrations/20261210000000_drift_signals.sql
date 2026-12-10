@@ -27,7 +27,7 @@ create table drift.signals (
 );
 
 comment on table drift.signals is
-  'Stocks matching an anomaly''s tested rule now. curve[d + 1] is the study''s mean abnormal return at session d (0..horizon) after the event day, so the drift expected from days_elapsed to day d is curve[d + 1] - curve[days_elapsed + 1]; drift_se is its quarter-clustered standard error, null up to days_elapsed. chain tuples are as in drift.setups.';
+  'Stocks matching an anomaly''s tested rule now. curve[d + 1] is the study''s mean abnormal return at session d (0..horizon) after the event day, measured from the study''s entry close (0 before it), so the drift expected from days_elapsed to day d is curve[d + 1] - curve[days_elapsed + 1]; drift_se is its quarter-clustered standard error, null up to days_elapsed. chain tuples are as in drift.setups.';
 
 create or replace view public.drift_signals
 with (security_invoker = true) as
