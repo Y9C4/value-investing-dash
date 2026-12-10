@@ -6,6 +6,15 @@
    and nothing else. `dark:` utilities follow the same switch. */
 @custom-variant dark (&:where(:root:not([data-theme="light"]) *));
 
+/* The sidebar collapsed to a rail; lg and up only, so phones never see it. */
+@custom-variant rail {
+  @media (width >= 64rem) {
+    &:where(:root[data-sidebar="collapsed"] *) {
+      @slot;
+    }
+  }
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
