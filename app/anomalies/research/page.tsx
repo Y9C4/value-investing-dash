@@ -1,59 +1,112 @@
 import Link from "next/link"
 
+import { Info } from "@/components/info"
+import { STACK_CELL, STACK_ROW, Verdict } from "@/components/study-parts"
 import { TStat } from "@/components/t-stat"
-import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
+import { Panel } from "@/components/ui/panel"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ANOMALIES, type Anomaly } from "@/lib/anomalies"
+import { reading, RESEARCH } from "@/lib/anomaly-research"
+import type { AnomalyId } from "@/lib/anomaly-signals"
 import { loadDriftStudy } from "@/lib/drift"
-import { DASH, formatSignedPct } from "@/lib/format"
+import { DASH } from "@/lib/format"
+import { loadStudies } from "@/lib/studies"
+import { formatStudyValue, type StudyResult, type StudyVerdict } from "@/lib/study-groups"
+import { cn } from "@/lib/utils"
 
 export const metadata = {
   title: "Anomaly research",
-  description: "The evidence behind the earnings drift anomaly the Today page screens for.",
+  description: "What each market anomaly claims, how it was tested on S&P 500 stocks and whether it holds up.",
+}
+
+type Result = { value: number; t: number; measure: string; verdict: StudyVerdict | null; note: string }
+
+function studied(a: Anomaly, results: StudyResult[]): Result | null {
+  const study = RESEARCH[a.id as AnomalyId]
+  const rows = results.filter((r) => r.study === a.id)
+  const row = rows.find((r) => r.hypothesis === study.primary)
+  if (!row || row.value === null || row.t_stat === null) return null
+  const asRun = rows.find((r) => r.hypothesis === study.asRun)
+  const note =
+    asRun?.verdict === "pass" && row.verdict !== "pass"
+      ? `Without hindsight. As first run it passed (t ${asRun.t_stat?.toFixed(2)}), by dropping late reporters.`
+      : reading(row, study.predicted)
+  return { value: row.value, t: row.t_stat, measure: study.measure, verdict: row.verdict, note }
 }
 
 export default async function AnomalyResearchPage() {
-  const study = await loadDriftStudy()
-  const d60 = study?.spread.find((s) => s.horizon === 60)
+  const [drift, { results }] = await Promise.all([loadDriftStudy(), loadStudies()])
+  const d60 = drift?.spread.find((s) => s.horizon === 60)
+  const rows = ANOMALIES.map((a) => ({
+    anomaly: a,
+    result:
+      a.id !== "earnings-drift"
+        ? studied(a, results)
+        : d60
+          ? {
+              value: d60.spread,
+              t: d60.t_stat,
+              measure: "Biggest earnings beats minus biggest misses, days +1 to +60",
+              verdict: null,
+              note: `Not one of the pass or fail tests. Its t is ${Math.abs(d60.t_stat) >= 3 ? "3 or more" : "below 3"}.`,
+            }
+          : null,
+  }))
+  const tested = rows.filter((r) => r.anomaly.id !== "earnings-drift" && r.result)
+  const passed = tested.filter((r) => r.result!.verdict === "pass").length
 
   return (
-    <div className="flex flex-col gap-6 px-6 py-6 lg:px-10">
-      <header className="flex max-w-3xl flex-col gap-3">
-        <h2 className="font-heading text-2xl leading-snug">Earnings drift (PEAD)</h2>
+    <div className="flex max-w-6xl flex-col gap-6 px-6 py-6 lg:px-10">
+      <header className="flex max-w-3xl flex-col gap-2">
+        <h2 className="font-heading text-2xl leading-snug">Anomaly research</h2>
         <p className="text-sm leading-relaxed">
-          Post-earnings-announcement drift is the tendency of a stock to keep moving in the direction of
-          its earnings surprise for weeks after the report.
+          Each anomaly is a claim that some public event predicts returns, tested on S&amp;P 500 stocks.
+          {tested.length === 5 &&
+            (passed === 0
+              ? " Five have a pass or fail test; none passes without hindsight."
+              : ` Five have a pass or fail test; ${passed} passed.`)}
+          <Info title="How verdicts are reached" side="bottom" className="ml-1 inline-flex align-text-bottom">
+            A test passes with the claimed sign, t of 3 or more (Harvey, Liu &amp; Zhu 2016) and a large enough sample.
+            Earnings drift is measured differently, as a gap between surprise groups, so its figures are not directly
+            comparable.
+          </Info>
         </p>
       </header>
 
-      <Panel className="max-w-3xl">
-        <PanelHeader>
-          <PanelTitle>Result</PanelTitle>
-          {d60 && <PanelMeta>S&amp;P 500, {d60.first_quarter.slice(0, 4)} to {d60.last_quarter.slice(0, 4)}</PanelMeta>}
-        </PanelHeader>
-        <PanelBody className="flex flex-col gap-3">
-          <div>
-            <div className="text-xs text-muted-foreground">60-day drift spread</div>
-            <div className="font-figure text-xl">{d60 ? formatSignedPct(d60.spread, 2) : DASH}</div>
-            {d60 && (
-              <div className="text-xs text-muted-foreground">
-                t = <TStat t={d60.t_stat} />
-              </div>
-            )}
-          </div>
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            Spread: return of the biggest earnings beats less that of the biggest misses, relative to the index,
-            over the 60 trading days after the first reaction.
-          </p>
-          <p className="text-sm leading-relaxed">
-            The effect has weakened in recent decades (Martineau 2022): this measures the past and does not
-            forecast the next report.
-          </p>
-          <Link
-            href="/anomalies/research/earnings-drift"
-            className="text-sm font-medium underline underline-offset-2 hover:text-foreground"
-          >
-            Read the study
-          </Link>
-        </PanelBody>
+      <Panel>
+        <Table>
+          <TableHeader className="max-sm:sr-only">
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Anomaly and claim</TableHead>
+              <TableHead>Primary result</TableHead>
+              <TableHead className="text-right">t-stat</TableHead>
+              <TableHead>Verdict</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map(({ anomaly, result }) => (
+              <TableRow key={anomaly.id} className={STACK_ROW}>
+                <TableCell className="whitespace-normal align-top max-sm:col-span-3 sm:w-2/5">
+                  <Link href={anomaly.researchHref} className="font-medium underline underline-offset-2">
+                    {anomaly.name}
+                  </Link>
+                  <span className="block text-xs leading-relaxed text-muted-foreground">{anomaly.blurb}</span>
+                </TableCell>
+                <TableCell data-label="Effect" className={cn(STACK_CELL, "whitespace-normal max-sm:col-span-3")}>
+                  <span className="font-figure">{result ? formatStudyValue(result.value) : DASH}</span>
+                  {result && <span className="block text-xs leading-relaxed text-muted-foreground">{result.measure}</span>}
+                </TableCell>
+                <TableCell data-label="t-stat" className={cn(STACK_CELL, "text-right")}>
+                  {result ? <TStat t={result.t} /> : DASH}
+                </TableCell>
+                <TableCell data-label="Verdict" className={cn(STACK_CELL, "whitespace-normal max-sm:col-span-2 sm:w-1/4")}>
+                  {result ? <Verdict verdict={result.verdict} /> : DASH}
+                  {result && <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{result.note}</span>}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </Panel>
     </div>
   )

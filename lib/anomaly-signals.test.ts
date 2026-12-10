@@ -23,10 +23,19 @@ test("a signal keeps its fields, drops its arrays and gets both trades", () => {
   assert.equal(out.shares!.h, 4)
 })
 
-test("only the announcement premium is held through the report, and only short interest pays the high borrow", () => {
-  assert.equal(toSignalSetup({ ...row, anomaly: "announcement-premium" }).shares!.h, 19)
-  const bear = { ...row, side: "bear" as const }
-  const rate = (anomaly: AnomalySignal["anomaly"]) => ((toSignalSetup({ ...bear, anomaly }).shares!.costs - 0.0015) * 252) / 4
+test("the share trade holds as the study held: only price shocks and insider trades close before the next report", () => {
+  const h = (anomaly: AnomalySignal["anomaly"]) => toSignalSetup({ ...row, anomaly }).shares!.h
+  assert.deepEqual(
+    (["price-shocks", "insider-trades", "announcement-premium", "dividend-changes", "short-interest"] as const).map(h),
+    [4, 4, 19, 19, 19],
+  )
+})
+
+test("only short interest pays the high borrow", () => {
+  const rate = (anomaly: AnomalySignal["anomaly"]) => {
+    const { costs, h } = toSignalSetup({ ...row, side: "bear", anomaly }).shares!
+    return ((costs - 0.0015) * 252) / h
+  }
   assert.ok(Math.abs(rate("short-interest") - 0.05) < 1e-9)
   assert.ok(Math.abs(rate("insider-trades") - 0.01) < 1e-9)
 })

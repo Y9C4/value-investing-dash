@@ -38,7 +38,7 @@ export function toSignalSetup(row: AnomalySignal, vol?: number | null): SignalSe
     ...tradesOf(row, curve, {
       horizon: row.horizon,
       vol,
-      throughReport: row.anomaly === "announcement-premium",
+      throughReport: row.anomaly !== "price-shocks" && row.anomaly !== "insider-trades",
       heavilyShorted: row.anomaly === "short-interest",
     }),
   }

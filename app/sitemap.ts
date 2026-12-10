@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next"
 
+import { ANOMALIES } from "@/lib/anomalies"
 import { SITE_URL } from "@/lib/site-url"
 import { loadUniverse } from "@/lib/universe"
 
@@ -12,7 +13,7 @@ const PAGES = [
   "/research/backtest",
   "/anomalies",
   "/anomalies/research",
-  "/anomalies/research/earnings-drift",
+  ...ANOMALIES.map((a) => a.researchHref),
   "/methodology",
 ]
 

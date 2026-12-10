@@ -48,12 +48,13 @@ const NICE_STEPS = [0.005, 0.01, 0.02, 0.025, 0.05, 0.1, 0.2, 0.25, 0.5]
  */
 export function nicePercentAxis(
   values: number[],
-  targetTicks = 5
+  targetTicks = 5,
+  steps = NICE_STEPS
 ): { domain: [number, number]; ticks: number[] } {
   const max = Math.max(0, ...values)
   const min = Math.min(0, ...values)
   const span = max - min || 0.01
-  const step = NICE_STEPS.find((s) => s >= span / targetTicks) ?? 1
+  const step = steps.find((s) => s >= span / targetTicks) ?? 1
 
   const low = Math.floor(min / step) * step
   const high = Math.ceil(max / step) * step
