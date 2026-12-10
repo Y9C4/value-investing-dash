@@ -523,30 +523,22 @@ const Z90 = 1.2815515655446004
 // The stock's modelled sigma, read back from the 10th-90th percentile spread of the exit price.
 const modelledSigma = (r: ReturnType<typeof evaluate>) => Math.log(r.exitPrice[2] / r.exitPrice[0]) / (2 * Z90 * Math.sqrt(years(r.exitDate)))
 
-test("the stock's modelled volatility follows the leg's at-the-money IV when it has one, else its own IV", () => {
+test("the stock's volatility is the ratio times the traded leg's own IV, so a cheap out-of-the-money smile is not phantom edge", () => {
   const expiry = "2027-03-19"
-  const skewed = leg("C", 115, 1, expiry, 0.45)
-  const sigma = (l: Leg, rvRatio = 0.97) => modelledSigma(evaluate(setup(), [l], expiry, 10, { rvRatio, hedgeMarket: true }))
-  assert.ok(Math.abs(sigma(skewed) - 0.97 * 0.45) < 1e-9)
-  assert.ok(Math.abs(sigma({ ...skewed, atm: 0.3 }) - 0.97 * 0.3) < 1e-9)
-  assert.ok(Math.abs(sigma({ ...skewed, atm: 0.3 }, 1.2) - 1.05 * 0.3) < 1e-9)
-  assert.deepEqual(evaluate(setup(), [{ ...skewed, atm: 0.45 }], expiry, 10), evaluate(setup(), [skewed], expiry, 10))
+  const quotes = [95, 100, 105, 110].flatMap((k) => (["C", "P"] as const).map((t) => quote(expiry, t, k, {}, k === 105 && t === "C" ? 0.23 : 0.3)))
+  for (const rvRatio of [DEFAULTS.rvRatio, 1.2]) {
+    const { candidates } = search(setup(), quotes, { rvRatio, hedgeMarket: true })
+    assert.ok(candidates.some((c) => c.legs[0].iv === 0.23))
+    for (const c of candidates) {
+      const r = evaluate(setup(), c.legs, c.expiry, c.best.h, { rvRatio, hedgeMarket: true })
+      assert.ok(Math.abs(modelledSigma(r) - clampRvRatio(rvRatio) * c.legs[0].iv) < 1e-9, `${c.structure} ${c.legs.map((l) => l.strike)}`)
+    }
+  }
+  const otm = search(setup(), quotes, { hedgeMarket: true }).candidates.find((c) => c.structure === "call" && c.legs[0].strike === 105)!
+  assert.ok(otm.best.expectedReturn < 0, `${otm.best.expectedReturn}`)
 })
 
-test("search gives every leg its expiry's ATM IV from eligible quotes", () => {
-  const expiry = "2027-03-19"
-  const quotes = [
-    quote(expiry, "C", 100, {}, 0.3), quote(expiry, "P", 100, {}, 0.32),
-    quote(expiry, "C", 110, {}, 0.45), quote(expiry, "C", 105, {}, 0.38), quote(expiry, "P", 95, {}, 0.4), quote(expiry, "P", 90, {}, 0.45),
-  ]
-  const atms = (qs: Quote[]) => new Set(search(setup(), qs).candidates.flatMap((c) => c.legs.map((l) => l.atm)))
-  assert.deepEqual([...atms(quotes)].map((x) => +x!.toFixed(9)), [0.31])
-  // an ineligible put at the money drops out, so the nearest eligible quote is the call alone
-  assert.deepEqual([...atms([{ ...quotes[1], openInterest: 1 }, ...quotes.filter((_, i) => i !== 1)])], [0.3])
-  assert.deepEqual([...atms([quote(expiry, "C", 100, {}, 0.3), quote(expiry, "P", 105, {}, 0.5)])], [0.3])
-})
-
-const driftCase = (side: "bull" | "bear") => {
+const driftCase =(side: "bull" | "bear") => {
   const s = setup({ side, curve: flat.map((_, d) => (side === "bull" ? 0.002 : -0.002) * d), driftSe: flat.map(() => 0.01) })
   const opts = { hedgeMarket: true }
   return { s, opts, found: search(s, fullChain("2027-03-19"), opts).candidates }

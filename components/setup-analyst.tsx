@@ -222,7 +222,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
         <Slider
           id="rv-ratio"
           label="Realised / implied vol"
-          info={`How volatile the stock is expected to be in practice compared with what the option prices imply. ${estimatedRvRatio === null ? `Starts at ${formatPct(DEFAULTS.rvRatio, 0)}, the average for single stocks: Driessen, Maenhout and Vilkov (2013) find about 0.97 for single names against about 0.90 for the S&P 500, and Carr and Wu (2009) agree on a small single-name premium. Low-to-moderate confidence.` : `Starts at ${formatPct(clampRvRatio(estimatedRvRatio), 0)}, estimated from this stock's own past reports.`} Lower makes bought options look worse. Limited to ${formatPct(RV_RATIO_MIN, 0)} to ${formatPct(RV_RATIO_MAX, 0)}.`}
+          info={`How volatile the stock is expected to be in practice compared with the implied volatility of the option you trade. ${estimatedRvRatio === null ? `Starts at ${formatPct(DEFAULTS.rvRatio, 0)}, the average for single stocks: Driessen, Maenhout and Vilkov (2013) find about 0.97 for single names against about 0.90 for the S&P 500, and Carr and Wu (2009) agree on a small single-name premium. Low-to-moderate confidence.` : `Starts at ${formatPct(clampRvRatio(estimatedRvRatio), 0)}, estimated from this stock's own past reports.`} Lower makes bought options look worse. Limited to ${formatPct(RV_RATIO_MIN, 0)} to ${formatPct(RV_RATIO_MAX, 0)}.`}
           value={rvRatio}
           min={RV_RATIO_MIN}
           max={estimatedRvRatio !== null && estimatedRvRatio > 1 ? RV_RATIO_MAX : 1}
