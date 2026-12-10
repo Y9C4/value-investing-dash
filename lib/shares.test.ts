@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { shareTrade, type ShareInput } from "./shares.ts"
+import { shareTrade, shareVerdict, type ShareInput } from "./shares.ts"
 
 const near = (a: number | null | undefined, b: number) => assert.ok(typeof a === "number" && Math.abs(a - b) < 1e-9, `${a} is not ${b}`)
 // Up 0.1% a day; 2026-12-07 is a Monday.
@@ -52,6 +52,12 @@ test("the cautious return needs a standard error, and an edge needs it above zer
   near(se(0.002).cautiousReturn, 0.01 - 1.96 * 0.002 - 0.0015)
   assert.equal(se(0.002).edge, true)
   assert.equal(se(0.005).edge, false)
+})
+
+test("the verdict says why a trade fails the test", () => {
+  const verdict = (se?: number) => shareVerdict(shareTrade({ ...input, driftSe: se === undefined ? null : Array.from({ length: 13 }, () => se) })!)
+  // The drift is 1% and costs 0.15%, so before costs its low end is 1% less 1.96 standard errors.
+  assert.deepEqual([verdict(), verdict(0.002), verdict(0.005), verdict(0.006)], ["unjudged", "passes", "costs", "uncertain"])
 })
 
 test("a volatility gives a normal range around the expected return; none gives nulls", () => {

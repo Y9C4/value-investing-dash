@@ -7,12 +7,14 @@ import { PrintButton } from "@/components/print-button"
 import { PrintTheme } from "@/components/print-theme"
 import { SetupAnalyst } from "@/components/setup-analyst"
 import { SetupContextChart } from "@/components/setup-context-chart"
+import { SharePanel } from "@/components/share-panel"
 import { readStoredCloses } from "@/lib/closes"
 import { loadDriftSetups, loadDriftStudy, loadLatestDrift, loadLatestRun } from "@/lib/drift"
 import { assessSignal } from "@/lib/drift-signal"
 import { atmIv, expectedCurve, toEngine } from "@/lib/drift-setups"
 import { ANOMALIES } from "@/lib/anomalies"
 import { formatSignedPctFine } from "@/lib/format"
+import { shareTrade } from "@/lib/shares"
 import { loadUniverse } from "@/lib/universe"
 
 // This route is the earnings-drift analyst.
@@ -37,16 +39,36 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
   if (!setup && universe && !universe.stocks.some((s) => s.ticker === symbol)) notFound()
   const stale = setup && setup.fetched_at !== latest
   const candles = setup ? await readStoredCloses(symbol) : null
-  const input = setup && study ? toEngine(setup, expectedCurve(study.curve, setup.side === "bull")) : null
+  const curve = setup && study ? expectedCurve(study.curve, setup.side === "bull") : null
+  const input = setup && curve ? toEngine(setup, curve) : null
+  const iv = input ? atmIv(input.setup.spot, input.quotes) : null
+  const realised = universe?.stocks.find((st) => st.ticker === symbol)?.volatility
   const signal =
     setup &&
     assessSignal({
       side: setup.side,
       daysElapsed: setup.days_elapsed,
       driftToDate: setup.drift_to_date,
-      vol: universe?.stocks.find((st) => st.ticker === symbol)?.volatility ?? (input ? atmIv(input.setup.spot, input.quotes) : null),
+      vol: realised ?? iv,
       reaction: drifted?.reaction,
     })
+  const sharePanel = setup && curve && (
+    <SharePanel
+      side={setup.side}
+      shares={shareTrade({
+        side: setup.side,
+        daysElapsed: setup.days_elapsed,
+        horizon: 60,
+        entryDate: setup.entry_date,
+        nextReport: setup.next_report,
+        curve,
+        driftSe: setup.drift_se,
+        vol: iv ?? realised,
+      })}
+      beta={setup.beta ?? null}
+      basis="Expected return is the average drift of its surprise group, so stocks reporting the same day on the same side show nearly the same figure."
+    />
+  )
 
   const facts = setup && (
     <p className="font-figure text-sm text-muted-foreground">
@@ -63,13 +85,13 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
     <section aria-labelledby="why" className="flex flex-col gap-3">
       <h3 id="why" className="font-heading text-xl leading-snug">Why</h3>
       {facts}
-      {candles && study && (
+      {candles && curve && (
         <SetupContextChart
           candles={candles}
           reportDate={setup.report_date}
           daysElapsed={setup.days_elapsed}
           side={setup.side}
-          expected={expectedCurve(study.curve, setup.side === "bull").map((car, day) => ({ day, car }))}
+          expected={curve.map((car, day) => ({ day, car }))}
         />
       )}
     </section>
@@ -86,8 +108,8 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
         <span className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
           Illustration, not advice
           <Info title="Illustration, not advice" side="bottom">
-            Educational display of how the study&rsquo;s signal could be traded. Options can lose their whole price, and
-            historical averages are not forecasts.
+            Educational display of how the study&rsquo;s signal could be traded. Options can lose their whole price, a short
+            share position can lose more than its value, and historical averages are not forecasts.
           </Info>
         </span>
         <PrintButton />
@@ -95,13 +117,17 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
       </header>
 
       {input && signal ? (
-        <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} signal={signal} why={why} />
+        <>
+          <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} signal={signal} why={why} />
+          {sharePanel}
+        </>
       ) : (
         <>
           {why}
           <p className="text-sm text-muted-foreground first-letter:uppercase">
             {setup ? (setup.note ?? "No usable option quotes for this setup.") : `${symbol} has no open drift setup right now.`}
           </p>
+          {sharePanel}
         </>
       )}
     </div>

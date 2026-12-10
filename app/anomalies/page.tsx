@@ -20,6 +20,7 @@ import { DASH, formatPct, formatSignedPct, formatSignedPctFine } from "@/lib/for
 import { daysLabel, FLAG_INFO, latestRun, legsLabel, type Choice, type TodaySetup } from "@/lib/drift-setups"
 import { driftGap, median, rowKind, sided, summarise, type RowKind } from "@/lib/drift-today"
 import { addSessions, DEFAULTS } from "@/lib/option-lab"
+import { ROUND_TRIP, type ShareTrade } from "@/lib/shares"
 import { loadUniverse } from "@/lib/universe"
 import { cn } from "@/lib/utils"
 
@@ -56,7 +57,7 @@ const NO_TRADE: Record<string, string> = {
   "no quoted strikes": "no option strikes are quoted",
 }
 
-type Row = { setup: TodaySetup["setup"]; kind: RowKind; best?: Choice; signal: Signal; why?: string }
+type Row = { setup: TodaySetup["setup"]; shares: ShareTrade | null; kind: RowKind; best?: Choice; signal: Signal; why?: string }
 const RANK = { edge: 0, noedge: 1, none: 2 }
 
 // Drift the trade needs beyond what the study expects; smaller is closer to an edge.
@@ -79,6 +80,8 @@ type SortKey = keyof typeof SORTS
 const ASC_FIRST: SortKey[] = ["day", "gap"]
 
 const SPREAD = formatPct(DEFAULTS.spreadFraction, 0)
+// How many setups that pass with plain shares are named under "No setup clears the bar".
+const SHARES_NAMED = 5
 const TILE_COLS: Record<number, string> = {
   4: "sm:grid-cols-4",
   5: "sm:grid-cols-3 xl:grid-cols-5 max-xl:[&>div:last-child]:col-span-2",
@@ -216,7 +219,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const averageAt = (day: number) => average.filter((p) => p.day <= day).at(-1)?.car ?? 0
   const rows = all
     .filter((t) => (t.setup.side === "bear") === bear)
-    .map(({ setup, choices }): Row => {
+    .map(({ setup, choices, shares }): Row => {
       const slot = choices?.[kind]
       const best = typeof slot === "object" ? slot : undefined
       const stale = setup.fetched_at !== latest
@@ -230,7 +233,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
       })
       const status = rowKind({ best, stale })
       const why = best && stale ? `quotes from ${shortDate.format(new Date(setup.fetched_at))} were not refreshed in the latest run` : typeof slot === "string" ? NO_TRADE[slot] : (setup.note && NO_TRADE[setup.note]) || setup.note || "no usable option quotes"
-      return { setup, best, signal, kind: status, why: status === "none" ? why : undefined }
+      return { setup, shares, best, signal, kind: status, why: status === "none" ? why : undefined }
     })
   const byReturn = (a: Row, b: Row) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity)
   const value = sortKey && SORTS[sortKey]
@@ -247,6 +250,10 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
   const outdated = quotedAt !== null && sessionsSince(etDate.format(new Date(quotedAt))) > 3
   const sum = summarise(rows)
+  // Option quotes are not needed, but a stale setup is no more current for shares than for options.
+  const sharePass = rows
+    .flatMap(({ setup: s, shares }) => (shares?.edge && s.fetched_at === latest ? [{ ticker: s.ticker, low: shares.cautiousReturn! }] : []))
+    .sort((a, b) => b.low - a.low)
   const holdDays = median(shown.filter((r) => r.kind === "edge").map((r) => r.best!.best.h))
   const fifth = bear ? "Bottom-fifth" : "Top-fifth"
   const stats: { label: string; info: string; value: React.ReactNode }[] = [
@@ -262,8 +269,15 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Clear the bar",
-      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs. Out of those with a priced trade.",
-      value: `${sum.edge} of ${sum.tested}`,
+      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs. Out of those with a priced trade. The second line puts the same test to a hedged position in the shares themselves, out of all open setups, since it needs no option quotes.",
+      value: (
+        <>
+          {sum.edge} of {sum.tested}
+          <span className="block text-sm text-muted-foreground">
+            {sharePass.length} of {sum.open} with plain shares
+          </span>
+        </>
+      ),
     },
     {
       label: "Drift needed vs expected",
@@ -373,6 +387,22 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
               <p>
                 The bar is that a setup&rsquo;s best trade has a positive expected return after costs, and that the study&rsquo;s drift still covers the round-trip costs on its own at the low end of its 95% range.
                 {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
+              </p>
+              <p>
+                {sharePass.length === 0 ? (
+                  `Plain shares don’t clear it either at these costs (${formatPct(ROUND_TRIP, 2)} round trip, plus borrow on shorts).`
+                ) : (
+                  <>
+                    Plain shares do clear it for{" "}
+                    {sharePass.slice(0, SHARES_NAMED).map(({ ticker }, i) => (
+                      <Fragment key={ticker}>
+                        {i > 0 && ", "}
+                        <Link href={drift.setupHref(ticker)} className="underline hover:text-foreground">{ticker}</Link>
+                      </Fragment>
+                    ))}
+                    {sharePass.length > SHARES_NAMED && ` and ${sharePass.length - SHARES_NAMED} more`}.
+                  </>
+                )}
               </p>
               <p>
                 Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself (the sample is today&rsquo;s index members, which flatters the bullish side); the option costs are the second hurdle.

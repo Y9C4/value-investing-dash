@@ -1,7 +1,7 @@
 import { addSessions, cdf, hasEdge, Z90, type Side } from "./option-lab.ts"
 
 // Cautious judgments, not measurements: reports/Large cap share trading costs.md.
-const ROUND_TRIP = 0.0015
+export const ROUND_TRIP = 0.0015
 const BORROW = 0.01
 const BORROW_HEAVY = 0.05
 
@@ -39,6 +39,14 @@ export type ShareTrade = {
   probProfit: number | null
   p10: number | null
   p90: number | null
+}
+
+/** Why the trade passes or fails the test the option trades take. */
+export function shareVerdict(t: ShareTrade): "passes" | "uncertain" | "costs" | "unjudged" {
+  if (t.cautiousReturn === null) return "unjudged"
+  if (t.edge) return "passes"
+  // Adding the costs back gives the low end of the drift alone.
+  return t.cautiousReturn + t.costs <= 0 ? "uncertain" : "costs"
 }
 
 /** Of a normal return over h sessions; all null without a volatility. */
