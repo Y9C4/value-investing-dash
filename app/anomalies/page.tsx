@@ -385,7 +385,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             <section aria-labelledby="no-edge" className="flex max-w-3xl flex-col gap-1.5 rounded-lg border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
               <h3 id="no-edge" className="flex items-center gap-1 font-medium text-foreground">
                 No qualifying setups today
-                <Info title="Qualifying setups" side="bottom">
+                <Info title="Qualification criteria" side="bottom">
                   <span className="block">
                     A setup qualifies when its best trade has a positive expected return after costs and the study&rsquo;s drift still covers the round-trip costs on its own at the low end of its 95% range.
                     {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
