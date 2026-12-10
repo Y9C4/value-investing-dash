@@ -70,7 +70,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
           reportDate={setup.report_date}
           daysElapsed={setup.days_elapsed}
           side={setup.side}
-          expected={pooledPath(study.curve, setup.side === "bull" ? [9, 10] : [1, 2]).filter((p) => p.day >= 0)}
+          expected={input ? input.setup.curve.map((car, day) => ({ day, car })) : pooledPath(study.curve, setup.side === "bull" ? [9, 10] : [1, 2]).filter((p) => p.day >= 0)}
         />
       )}
     </section>

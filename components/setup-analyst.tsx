@@ -194,6 +194,8 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
   const contradicted = signal.status === "contradicted"
   const edge = rec !== null && !contradicted && hasEdge(rec.best.expectedReturn, cautious)
   const breakEven = useMemo(() => (rec && !edge ? breakEvenDrift(setup, rec, assumptions) : null), [rec, edge, setup, assumptions])
+  const studyDrift = rec ? setup.curve[setup.daysElapsed + rec.best.h] - setup.curve[setup.daysElapsed] : 0
+  const studySe = (rec && setup.driftSe?.[setup.daysElapsed + rec.best.h]) ?? null
   const notes = [...signal.warnings, ...(rec?.best.flags.includes(EARNINGS_FLAG) ? [{ label: EARNINGS_FLAG, detail: FLAG_INFO[EARNINGS_FLAG] }] : [])]
   const recCell: Cell | null = rec ? { cand: rec, r: rec.best } : null
   const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : recCell
@@ -588,7 +590,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                 : cautious === null
                   ? <>has no confidence interval on its drift yet.</>
                   : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but {formatPct(cautious, 1)} with the drift at the cautious end of its 95% interval.</>}{" "}
-              {breakEven !== null && `To break even by ${fmtDate(rec.best.exitDate)} the stock must drift ${formatSignedPct(breakEven, 1)}; the study expects ${formatSignedPct(setup.curve[setup.daysElapsed + rec.best.h] - setup.curve[setup.daysElapsed], 1)}. `}
+              {breakEven !== null && `To break even by ${fmtDate(rec.best.exitDate)} the stock must drift ${formatSignedPct(breakEven, 1)}; the study expects ${formatSignedPct(studyDrift, 1)}${studySe === null ? "" : ` (95% range ${formatSignedPct(studyDrift - 1.96 * studySe, 1)} to ${formatSignedPct(studyDrift + 1.96 * studySe, 1)})`}. `}
               It is shown below so you can see why.</p>}
             {rec && edge && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
