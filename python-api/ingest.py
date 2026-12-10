@@ -15,11 +15,14 @@ Three stages, each returning the shape `job_runs` records:
                     index membership and listing exchange
     factor_returns() Fama-French daily factors            (daily)
     fundamentals()  statements, share counts, earnings, profiles  (weekly)
+
+fundamentals() also writes drift.schedule, which `python ingest.py schedule` fills on its own.
 """
 
 from __future__ import annotations
 
 import math
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -56,6 +59,9 @@ RETRY_BACKOFF_SECONDS = 2.0
 PRICE_CHUNK_SIZE = 50
 # Yahoo pages earnings dates; 40 reaches back about ten years.
 EARNINGS_DATES_LIMIT = 40
+# The calendar keeps the future and the last week, which 12 rows cover.
+SCHEDULE_LIMIT = 12
+SCHEDULE_PAST_DAYS = 7
 # A newest stored share count older than this gets an SEC (then Yahoo info) count; the warehouse reads 130 days.
 STALE_SHARES_DAYS = 60
 # Second pass over what Yahoo throttled: a pause, two workers, and a hard cap on the time it may add.
@@ -352,12 +358,36 @@ def _statement_rows(symbol: str, frequency: str, statement: str, frame, fetched_
     return out
 
 
+def _schedule_rows(symbol: str, earnings: pd.DataFrame, today: date) -> list[tuple]:
+    """(ticker, report_date, announced_at, eps_estimate) from a week ago on; a repeated day keeps its latest time."""
+    rows: dict = {}
+    for idx, row in earnings.sort_index(ascending=False).iterrows():
+        stamp = pd.Timestamp(idx)
+        day = stamp.date()
+        if day >= today - timedelta(days=SCHEDULE_PAST_DAYS):
+            # Yahoo gives the hour only; midnight is no time at all.
+            announced = stamp.to_pydatetime() if stamp.hour else None
+            rows.setdefault(day, (symbol, day, announced, _finite(row.get("EPS Estimate"))))
+    return list(rows.values())
+
+
+def _write_schedule(by_ticker: dict[str, list[tuple]]) -> int:
+    """Replace each fetched ticker's calendar, so a moved date leaves nothing behind."""
+    if not by_ticker:
+        return 0
+    with dw.connect() as conn:
+        conn.execute("delete from drift.schedule where ticker = any(%s)", (list(by_ticker),))
+        # upsert commits the delete together with the insert
+        return dw.upsert(conn, "drift.schedule", ["ticker", "report_date", "announced_at", "eps_estimate"],
+                         ["ticker", "report_date"], [row for rows in by_ticker.values() for row in rows])
+
+
 def _fetch_company(symbol: str) -> dict:
     """Everything per company from one yf.Ticker. Statements are required and
     retried (an empty pull is how Yahoo throttling shows up); the profile,
     share history and earnings dates fail soft."""
     fetched_at = datetime.now(timezone.utc)
-    result = {"ticker": symbol, "items": [], "shares": [], "earnings": [],
+    result = {"ticker": symbol, "items": [], "shares": [], "earnings": [], "schedule": None,
               "profile": None, "vendor": {}, "error": None, "warnings": []}
 
     ticker = None
@@ -425,6 +455,7 @@ def _fetch_company(symbol: str) -> dict:
                 seen[day] = (symbol, day, _finite(row.get("EPS Estimate")),
                              _finite(row.get("Reported EPS")))
             result["earnings"] = list(seen.values())
+            result["schedule"] = _schedule_rows(symbol, earnings, today)
     except Exception as exc:  # noqa: BLE001
         result["warnings"].append(f"earnings dates: {exc}")
 
@@ -473,6 +504,7 @@ def fundamentals(tickers: list[str] | None = None, fetch=_fetch_company) -> dict
     items: list[tuple] = []
     shares: list[tuple] = []
     earnings: list[tuple] = []
+    calendar: dict[str, list[tuple]] = {}
     profiles: list[tuple] = []
     vendor: dict[str, dict] = {}
     failed: list[str] = []
@@ -492,6 +524,8 @@ def fundamentals(tickers: list[str] | None = None, fetch=_fetch_company) -> dict
         items.extend(res["items"])
         shares.extend(res["shares"])
         earnings.extend(res["earnings"])
+        if res.get("schedule") is not None:
+            calendar[res["ticker"]] = res["schedule"]
         vendor[res["ticker"]] = res["vendor"]
         if res["profile"]:
             profiles.append(res["profile"])
@@ -532,12 +566,60 @@ def fundamentals(tickers: list[str] | None = None, fetch=_fetch_company) -> dict
         upserted += dw.upsert(conn, "raw.shares_outstanding", ["ticker", "date", "shares"],
                               ["ticker", "date"], filled)
 
+    try:
+        upserted += _write_schedule(calendar)
+    except Exception as exc:  # noqa: BLE001 - everything else is already saved
+        errors.append(f"schedule unchanged: {type(exc).__name__}")
+
     return _result(
         started,
         requested=len(universe),
         failed=failed,
-        rows_fetched=len(items) + len(shares) + len(earnings) + len(profiles),
+        rows_fetched=len(items) + len(shares) + len(earnings) + len(profiles) + sum(map(len, calendar.values())),
         rows_upserted=upserted,
         errors=errors,
         notes=notes,
     )
+
+
+# ---------------------------------------------------------------------------
+# The earnings calendar on its own
+# ---------------------------------------------------------------------------
+
+
+def _fetch_schedule(symbol: str) -> dict:
+    result = {"ticker": symbol, "schedule": None, "error": None, "warnings": []}
+    try:
+        earnings = yf.Ticker(symbol).get_earnings_dates(limit=SCHEDULE_LIMIT)
+        if earnings is None or earnings.empty:
+            result["error"] = "no earnings dates"
+        else:
+            result["schedule"] = _schedule_rows(symbol, earnings, date.today())
+    except Exception as exc:  # noqa: BLE001 - retried if throttled, then reported
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
+def schedule(tickers: list[str] | None = None, fetch=_fetch_schedule) -> dict:
+    """drift.schedule alone, without the fundamentals pull. A ticker that fails keeps its rows."""
+    started = time.monotonic()
+    universe = tickers or membership.tickers()
+    with ThreadPoolExecutor(max_workers=RETRY_WORKERS) as pool:
+        results = list(pool.map(fetch, universe))
+    results, _, _ = _retry_throttled(results, fetch)
+    calendar = {r["ticker"]: r["schedule"] for r in results if r["schedule"] is not None}
+    rows = sum(map(len, calendar.values()))
+    return _result(
+        started,
+        requested=len(universe),
+        failed=[r["ticker"] for r in results if r["error"]],
+        rows_fetched=rows,
+        rows_upserted=_write_schedule(calendar),
+        errors=[f"{r['ticker']}: {r['error']}" for r in results if r["error"]],
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["schedule"]:
+        sys.exit("usage: python ingest.py schedule")
+    print(schedule())

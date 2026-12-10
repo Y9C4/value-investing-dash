@@ -72,3 +72,4 @@ python-api/data/skew_dolt/
 
 # Free-history research caches (re-fetchable)
 python-api/data/history/
+python-api/data/open_entry/
