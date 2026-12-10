@@ -355,12 +355,15 @@ def test_missing_days_are_left_out_of_each_days_standard_error():
     assert se[1] == pytest.approx(np.std([0.02, 0.0], ddof=1) / np.sqrt(2))
 
 
-def test_each_setup_stores_its_sides_drift_se_from_its_days_elapsed():
-    def path(slope):
-        return [0.0] + [slope * d for d in range(61)]
+def _slope_path(slope, shock=0.0):
+    """Day 0..60 at `slope` a day, the 62-long path from day -1; `shock` is a common move from day 25 on."""
+    return [0.0] + [slope * d + (shock if d >= 25 else 0.0) for d in range(61)]
 
-    events = [(True, date(2025, 1, 6), path(0.001)), (True, date(2025, 4, 7), path(0.002)),
-              (True, date(2025, 7, 7), path(0.0)), (True, date(2025, 7, 14), path(0.002)), (False, date(2025, 1, 6), path(-0.001))]
+
+def test_each_setup_stores_its_sides_drift_se_from_its_days_elapsed():
+    events = [(9, date(2025, 1, 6), _slope_path(0.001)), (9, date(2025, 4, 7), _slope_path(0.002)),
+              (9, date(2025, 7, 7), _slope_path(0.0)), (10, date(2025, 7, 14), _slope_path(0.002)),
+              (1, date(2025, 1, 6), _slope_path(-0.001)), (2, date(2025, 4, 14), _slope_path(0.0))]
     conn = WriteConn({
         "from public.drift_latest": [("GOOD", date(2026, 11, 1), 9, 0.02, 20, 0.04, None, 1.2)],
         "from raw.daily_prices": [(date(2026, 12, 4),)],
@@ -370,9 +373,49 @@ def test_each_setup_stores_its_sides_drift_se_from_its_days_elapsed():
     drift.snapshot_setups(conn, ticker_client=FakeTicker)
     se = dict(zip(drift.SETUP_COLUMNS, conn.inserted[0]))["drift_se"]
     assert len(se) == 61 and se[:21] == [None] * 21
-    # day 40 minus day 20 is 20 x slope: 0.02, 0.04, 0 and 0.04, the last two in one quarter
-    assert se[40] == pytest.approx(np.sqrt((0.005**2 + 0.015**2 + 0.01**2) * 3 / 2) / 4)
+    # day 40 minus day 20 is 20 x slope less the quarter's mean over every event: 0.02 and 0.02, then -0.02 and 0.02 in one quarter
+    assert se[40] == pytest.approx(np.sqrt((0.01**2 + 0.01**2 + 0.02**2) * 3 / 2) / 4)
     assert "%s::float8[]" in conn.query
+
+
+_MIXED = [(9, date(2025, 1, 6), 0.001), (5, date(2025, 1, 13), 0.0005), (1, date(2025, 1, 20), -0.001),
+          (10, date(2025, 4, 7), 0.002), (5, date(2025, 4, 14), 0.0), (2, date(2025, 4, 21), 0.001),
+          (9, date(2025, 7, 7), 0.0), (6, date(2025, 7, 14), 0.001), (1, date(2025, 7, 21), -0.002)]
+
+
+def _se(events, pair):
+    return drift.drift_se(WriteConn({"from drift.events": events}), {pair})[pair]
+
+
+def test_a_move_every_event_in_a_quarter_shares_does_not_change_the_standard_error():
+    shock = {1: 0.05, 2: -0.03, 3: 0.02}
+    plain = [(d, day0, _slope_path(slope)) for d, day0, slope in _MIXED]
+    shocked = [(d, day0, _slope_path(slope, shock[(day0.month - 1) // 3 + 1])) for d, day0, slope in _MIXED]
+    for side in ("bull", "bear"):
+        base = _se(plain, (side, 20))
+        assert [v for v in base if v is not None] and all(v > 0 for v in base[21:])
+        assert _se(shocked, (side, 20)) == pytest.approx(base, abs=1e-12)
+
+
+def test_an_average_event_has_no_drift_to_be_uncertain_about():
+    same = [(d, day0, _slope_path(0.001, {1: 0.05, 2: -0.03, 3: 0.02}[(day0.month - 1) // 3 + 1])) for d, day0, _ in _MIXED]
+    assert _se(same, ("bull", 20))[21:] == pytest.approx([0.0] * 40, abs=1e-12)
+
+
+def test_the_side_is_measured_against_the_mean_of_every_event_in_its_quarter(monkeypatch):
+    # identical bull events in each quarter; the other deciles differ, so the benchmark moves from quarter to quarter
+    slopes = [(9, 1, 0.002), (10, 1, 0.002), (3, 1, 0.0), (5, 1, 0.0),
+              (9, 4, 0.002), (10, 4, 0.002), (6, 4, 0.005),
+              (9, 7, 0.002), (10, 7, 0.002), (4, 7, 0.002)]
+    events = [(d, date(2025, m, 6), _slope_path(s)) for d, m, s in slopes]
+    seen = []
+    real = drift.clustered_se
+    monkeypatch.setattr(drift, "clustered_se", lambda x, g: (seen.append(x.copy()), real(x, g))[1])
+    se = _se(events, ("bull", 20))
+    # day 40 less day 20 is 20 x slope; the quarter means are 0.001, 0.003 and 0.002 a day
+    assert seen[0][:, 40] == pytest.approx([0.02, 0.02, -0.02, -0.02, 0.0, 0.0])
+    assert seen[0][:, 20] == pytest.approx(0.0)
+    assert se[40] == pytest.approx(np.sqrt((0.04**2 + 0.04**2) * 3 / 2) / 6)
 
 
 _LAST = date(2026, 12, 4)

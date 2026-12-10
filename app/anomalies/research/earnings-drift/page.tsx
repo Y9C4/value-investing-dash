@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/table"
 import { loadDriftDouble, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
-import { DRIFT_RETENTION } from "@/lib/drift-setups"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
 import { DEFAULTS } from "@/lib/option-lab"
 
@@ -37,15 +36,16 @@ const SIDE_HORIZONS = [5, 20, 60] as const
 const TODAY_RULES = [
   ["Market-neutral on both sides", "Option returns follow option beta, so the equity premium is not the anomaly (Coval & Shumway 2001)."],
   ["Spread", `${formatPct(DEFAULTS.spreadFraction, 0)} of the quoted bid-ask gap is paid each way, what a marketable retail order pays (Muravyev & Pearson 2020).`],
-  ["Drift", `The study's drift is kept at ${formatPct(DRIFT_RETENTION, 0)}: McLean & Pontiff (2016) find anomalies fall about 26% out of sample and attribute that to selection on in-sample results. The sample is already after publication, so their larger post-publication decline is not applied again.`],
+  ["Drift", "Measured against the average reporting stock in the same quarter, not the index: today's S&P 500 members beat the index by about 0.7% per 60 sessions in this sample while the equal-weight index has lagged the cap-weighted one, so that gain is survivorship, not an anomaly. It is used at full size: McLean & Pontiff (2016) put the selection part of anomaly decay at 26% and the post-publication decline at 58%, but this sample comes after both, so neither is applied again."],
   ["Moves since the report", "No veto. In 2015-26 events the drift still to come did not depend on the drift already seen: regressing it on the move to date at days 10, 20 and 30 gives a slope of -0.04 for bullish and for bearish setups (t -0.7 and -0.9). Setups that had moved more than one standard deviation against the signal went on to drift +1.0% (bullish) and +0.7% (bearish), against +0.3% and +0.2% for the rest, measured against the average reporting stock. A note appears from half a deviation."],
   ["Edge bar", "Expected return after costs is positive, and the drift on its own, at the low end of its 95% range, still covers the round-trip costs."],
   ["Volatility", `Realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility, the single-stock average (Driessen, Maenhout & Vilkov 2013).`],
 ] as const
 
 const TODAY_CAVEATS = [
-  "The study's benchmark is the S&P 500, not matched on size or beta, so part of the measured drift may be a size or beta load rather than an anomaly. Martineau (2022) finds no drift in large stocks since about 2006.",
-  "Bearish setups show almost no drift against the index.",
+  "Only today's S&P 500 members are in the sample, so stocks that fell out of the index are missing: bullish drift is probably overstated and bearish drift understated. Taking the average reporting stock as the benchmark removes the shared part of that bias, not the part that differs between deciles.",
+  "Martineau (2022) finds no drift in non-microcap stocks since about 2006, and Green, Hand & Zhang (2017) find the premia of non-microcap characteristics near zero since 2003. This study measures a drift against the average stock, which is why the edge bar uses the low end of its 95% range.",
+  "The bullish drift is concentrated in the second half of the sample: against the average reporting stock it was +0.1% per window in 2015-20 and +1.3% in 2021-26, while the bearish drift was similar in both halves (+0.6% and +0.4%, side-signed). A single sample split is not a holdout, which is another reason the edge bar looks at the low end of the range.",
 ] as const
 
 const QUINTILES = [1, 2, 3, 4, 5] as const
@@ -150,18 +150,18 @@ export default async function EarningsDriftResearchPage() {
               How the top and bottom fifths moved
               <Info title="Fifths" side="bottom">
                 Each quarter&rsquo;s reports are ranked by surprise. The top fifth is the biggest beats (deciles 9 and 10),
-                the bottom fifth the biggest misses (deciles 1 and 2). Lines are their average return against the S&amp;P
-                500; the shaded zone is the first reaction, the rest is the drift.
+                the bottom fifth the biggest misses (deciles 1 and 2). Lines are their average return against the average
+                reporting stock, not the index; the shaded zone is the first reaction, the rest is the drift.
               </Info>
             </PanelTitle>
-            <PanelMeta>average return vs the S&amp;P 500</PanelMeta>
+            <PanelMeta>average return vs the average reporting stock</PanelMeta>
           </PanelHeader>
           <PanelBody>
             <EventDriftChart
               paths={fifthPaths(study.curve)}
               band={["top", "bottom"]}
               xLabel="Trading days from the report"
-              yLabel="average return vs the S&P 500"
+              yLabel="average return vs the average reporting stock"
             />
           </PanelBody>
         </Panel>

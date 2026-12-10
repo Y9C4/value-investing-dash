@@ -10,7 +10,7 @@ import { SetupContextChart } from "@/components/setup-context-chart"
 import { readStoredCloses } from "@/lib/closes"
 import { loadDriftSetups, loadDriftStudy, loadLatestDrift, loadLatestRun } from "@/lib/drift"
 import { assessSignal } from "@/lib/drift-signal"
-import { atmIv, retainedCurve, toEngine } from "@/lib/drift-setups"
+import { atmIv, expectedCurve, toEngine } from "@/lib/drift-setups"
 import { ANOMALIES } from "@/lib/anomalies"
 import { formatSignedPctFine } from "@/lib/format"
 import { loadUniverse } from "@/lib/universe"
@@ -69,7 +69,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
           reportDate={setup.report_date}
           daysElapsed={setup.days_elapsed}
           side={setup.side}
-          expected={retainedCurve(study.curve, setup.side === "bull", setup.days_elapsed).map((car, day) => ({ day, car }))}
+          expected={expectedCurve(study.curve, setup.side === "bull").map((car, day) => ({ day, car }))}
         />
       )}
     </section>

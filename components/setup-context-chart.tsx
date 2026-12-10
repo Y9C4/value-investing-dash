@@ -6,8 +6,7 @@ import { Info } from "@/components/info"
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart"
 import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
 import type { Candle } from "@/lib/closes"
-import { DRIFT_RETENTION } from "@/lib/drift-setups"
-import { formatPct, formatSharePrice, formatSignedPct } from "@/lib/format"
+import { formatSharePrice, formatSignedPct } from "@/lib/format"
 
 const SESSIONS_BEFORE = 30
 const VOL_WINDOW = 60
@@ -38,7 +37,7 @@ export function SetupContextChart({
   candles: Candle[]
   reportDate: string
   daysElapsed: number
-  /** The side's cumulative abnormal return by drift day; the page passes the curve with drift after today cut to `DRIFT_RETENTION` when it has one. */
+  /** The side's mean cumulative return against the average reporting stock by drift day, as `expectedCurve` gives it. */
   expected: { day: number; car: number }[]
   side: "bull" | "bear"
 }) {
@@ -81,8 +80,8 @@ export function SetupContextChart({
           Price around the report
           <Info title="Price around the report" side="bottom">
             Closing prices from 30 sessions before the report; the shaded days are the reaction window (days &minus;1 to
-            +1). The green line applies the {label} fifth&rsquo;s average drift from today to day 60, kept at{" "}
-            {formatPct(DRIFT_RETENTION, 0)} as in the trade figures, to today&rsquo;s close. Those averages are against the index, so it is the move if the index is flat. The band is plus or
+            +1). The green line applies the average drift of the {label} fifth&rsquo;s setups against the average reporting stock,
+            from today to day 60 at full size, to today&rsquo;s close. It is the move if the index is flat. The band is plus or
             minus one standard deviation of this stock&rsquo;s own daily moves over the last {VOL_WINDOW} sessions,
             scaled by the square root of the days ahead. It is not the historical spread of the drift.
           </Info>

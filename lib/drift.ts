@@ -139,7 +139,7 @@ async function readToday(): Promise<TodaySetup[]> {
 // unstable_cache rejects revalidate: 0, which is the development setting.
 const cachedToday = REVALIDATE_SECONDS === 0
   ? readToday
-  : unstable_cache(readToday, ["drift-today", "v3"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
+  : unstable_cache(readToday, ["drift-today", "v4"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
 
 /** Empty when Supabase is unconfigured or unreachable; cached for REVALIDATE_SECONDS otherwise. */
 export const loadTodaySetups = () => cachedToday().catch((): TodaySetup[] => [])

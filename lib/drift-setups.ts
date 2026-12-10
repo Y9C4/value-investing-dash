@@ -1,29 +1,19 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
-import { pooledPath } from "./drift-paths.ts"
+import { neutralPath } from "./drift-paths.ts"
 import { breakEvenDrift, bsPrice, cautiousDriftReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
-// In-sample estimate: McLean and Pontiff (2016) attribute about 26% of such effects to selection.
-export const DRIFT_RETENTION = 0.74
-
-/** The side's pooled mean CAR indexed so curve[d] is day d (0..60); a day with no events carries the previous value. */
-function curveOf(rows: DriftCurvePoint[], bull: boolean): number[] {
+/** The side's mean CAR against the average reporting stock, indexed so curve[d] is day d (0..60); a day with no events carries the previous value. */
+export function expectedCurve(rows: DriftCurvePoint[], bull: boolean): number[] {
   const out: number[] = []
   let last = 0
-  for (const { day, car } of pooledPath(rows, bull ? [9, 10] : [1, 2])) {
+  for (const { day, car } of neutralPath(rows, bull ? [9, 10] : [1, 2])) {
     if (day < 0) continue
     while (out.length < day) out.push(last)
     out[day] = last = car
   }
   return out
-}
-
-/** The side's study curve with drift after `daysElapsed` cut to DRIFT_RETENTION about that day. */
-export function retainedCurve(rows: DriftCurvePoint[], bull: boolean, daysElapsed: number): number[] {
-  const curve = curveOf(rows, bull)
-  const c0 = curve[daysElapsed]
-  return curve.map((v, d) => (d > daysElapsed ? c0 + DRIFT_RETENTION * (v - c0) : v))
 }
 
 /** Volatility at which Black-Scholes reproduces the price, or null when the price is outside no-arbitrage bounds. */
@@ -41,9 +31,9 @@ function impliedVol(type: OptType, S: number, K: number, r: number, tau: number,
   return (a + b) / 2
 }
 
-/** Engine inputs for a stored setup, or null without a chain, price or curve. Later drift is cut to DRIFT_RETENTION. */
+/** Engine inputs for a stored setup, or null without a chain, price or curve. */
 export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
-  const curve = retainedCurve(curveRows, row.side === "bull", row.days_elapsed)
+  const curve = expectedCurve(curveRows, row.side === "bull")
   const rate = row.rate ?? DEFAULT_RATE
   const entry = Date.parse(row.entry_date)
   // Yahoo's own IV disagrees with the quoted mid by about 10%, which would show up as phantom profit or loss; re-derive it from the mid.
@@ -102,7 +92,7 @@ export type Choice = {
   cautiousDriftReturn: number | null
   /** The abnormal return to the exit at which the drift alone just covers the costs; null outside ±50%. */
   breakEven: number | null
-  /** The study's drift over that span (after the cut) and its raw standard error if known. */
+  /** The study's drift over that span, against the average reporting stock, and its standard error if known. */
   studyDrift: number
   driftSe: number | null
 }

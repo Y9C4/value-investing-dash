@@ -14,10 +14,10 @@ import {
 } from "@/components/ui/table"
 import { ANOMALIES } from "@/lib/anomalies"
 import { loadDriftRecent, loadDriftStudy, loadTodaySetups } from "@/lib/drift"
-import { fifthPaths } from "@/lib/drift-paths"
+import { averagePath, fifthPaths } from "@/lib/drift-paths"
 import { assessSignal, type Signal } from "@/lib/drift-signal"
 import { DASH, formatPct, formatSignedPct, formatSignedPctFine } from "@/lib/format"
-import { daysLabel, DRIFT_RETENTION, FLAG_INFO, latestRun, legsLabel, type Choice, type TodaySetup } from "@/lib/drift-setups"
+import { daysLabel, FLAG_INFO, latestRun, legsLabel, type Choice, type TodaySetup } from "@/lib/drift-setups"
 import { driftGap, median, rowKind, sided, summarise, type RowKind } from "@/lib/drift-today"
 import { addSessions, DEFAULTS } from "@/lib/option-lab"
 import { loadUniverse } from "@/lib/universe"
@@ -79,7 +79,6 @@ type SortKey = keyof typeof SORTS
 const ASC_FIRST: SortKey[] = ["day", "gap"]
 
 const SPREAD = formatPct(DEFAULTS.spreadFraction, 0)
-const KEPT = formatPct(DRIFT_RETENTION, 0)
 const TILE_COLS: Record<number, string> = {
   4: "sm:grid-cols-4",
   5: "sm:grid-cols-3 xl:grid-cols-5 max-xl:[&>div:last-child]:col-span-2",
@@ -90,7 +89,7 @@ const LEGEND = [
   ["Buy by", "The first session after the data's as-of date. The model buys then, at the estimated fill."],
   ["Sell on", "The planned exit date and days held: the holding period with the best return for its risk. No edge means no holding period earns after costs, or its drift alone, at the low end of its 95% range, does not cover them."],
   ["Cost", `The estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread, per contract. A credit (cr) is money received.`],
-  ["Exp. return", `The model's average return on the money at risk by the sell date, after paying ${SPREAD} of the quoted bid-ask gap in and out, with the study's drift cut to ${KEPT}. An average over modelled outcomes, not a forecast.`],
+  ["Exp. return", `The model's average return on the money at risk by the sell date, after paying ${SPREAD} of the quoted bid-ask gap in and out. An average over modelled outcomes, not a forecast.`],
   ["Drift needed", "The stock's return against the S&P 500 by the sell date at which the drift alone just covers the trade's round-trip costs, with what the study expects underneath."],
   ["Chance", "The model's chance that the trade sells for more than it cost."],
   ["Range", "The 10th to 90th percentile outcome: one in ten does worse than the first figure, one in ten better than the second."],
@@ -212,6 +211,9 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const latest = latestRun(all.map((t) => t.setup))
   const vols = new Map(universe?.stocks.map((st) => [st.ticker, st.volatility]))
   const reactions = new Map(recent.map((r) => [r.ticker, r.reaction]))
+  // The dots are against the index; take off the average reporting stock's own path so they match the lines.
+  const average = study ? averagePath(study.curve) : []
+  const averageAt = (day: number) => average.filter((p) => p.day <= day).at(-1)?.car ?? 0
   const rows = all
     .filter((t) => (t.setup.side === "bear") === bear)
     .map(({ setup, choices }): Row => {
@@ -265,7 +267,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Drift needed vs expected",
-      info: `The median, over setups with a priced trade, of the drift the best trade needs by its sell date for the drift alone to cover its costs, against the drift the study expects over the same days (the study's figure cut to ${KEPT}). Both are against the S&P 500; for a bearish setup a fall counts as positive.`,
+      info: `The median, over setups with a priced trade, of the drift the best trade needs by its sell date for the drift alone to cover its costs, against the drift the study expects over the same days. The need is the stock's return against the S&P 500, what the hedged trade earns; the expectation is the study's drift against the average reporting stock. For a bearish setup a fall counts as positive.`,
       value:
         sum.medianNeed === null || sum.medianHave === null ? (
           DASH
@@ -369,13 +371,13 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             <section aria-labelledby="no-edge" className="flex max-w-3xl flex-col gap-1.5 rounded-lg border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
               <h3 id="no-edge" className="font-medium text-foreground">No setup clears the bar today</h3>
               <p>
-                The bar is that a setup&rsquo;s best trade has a positive expected return after costs, and that the study&rsquo;s drift, cut to {KEPT}, still covers the round-trip costs on its own at the low end of its 95% range.
+                The bar is that a setup&rsquo;s best trade has a positive expected return after costs, and that the study&rsquo;s drift still covers the round-trip costs on its own at the low end of its 95% range.
                 {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
               </p>
               <p>
                 Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself; the option costs are the second hurdle.
-                The expected drift covers only the days left until the sell date and is measured against the S&amp;P 500, the hedge; the{" "}
-                <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>&rsquo;s side tables measure the full window against the average reporting stock, so the figures differ.
+                The expected drift covers only the days left until the sell date. It is measured against the average reporting stock in the same quarter, as on the{" "}
+                <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>, because today&rsquo;s S&amp;P 500 members beat the index by about 0.7% per 60 sessions in this sample, a survivorship effect that would not repeat.
               </p>
             </section>
           )}
@@ -403,7 +405,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     <Th label="Sell on" info="The holding period with the best return per unit of risk: growth per session at the best position size for a moderately cautious investor, which penalises a rare large loss. The number is trading days held. It is never later than the session before the next report. No edge means no holding period earns after costs, or its drift alone, at the low end of its 95% range, does not cover them." />
                     <Th label="Trade" info="The recommended trade for this setup: the best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. The second line is the expiry; the model keeps at least a week of life after the sell date, clear of the final-week decay. Chips flag a wide market, assignment risk, an expiry past the next report, or a price moving against the signal." />
                     <Th label="Cost" className="text-right" info={`Net amount per share times 100, since one contract covers 100 shares, at the estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread against you. A debit is the cost; a credit (shown with cr) is money received.`} />
-                    <Th label="Exp. return" title="Expected return" className="text-right" sort={sortLink("ret")} info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility (the single-stock average), implied volatility unchanged, ${SPREAD} of the quoted bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift cut to ${KEPT}, and the trade market-neutral on both sides. A model, not a forecast.`} />
+                    <Th label="Exp. return" title="Expected return" className="text-right" sort={sortLink("ret")} info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility (the single-stock average), implied volatility unchanged, ${SPREAD} of the quoted bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift as measured, and the trade market-neutral on both sides. A model, not a forecast.`} />
                     <Th label="Drift needed" className="text-right" sort={sortLink("gap")} info="The stock's abnormal return against the S&P 500 by the sell date at which the drift alone just covers the round-trip costs, against what the study expects over the same days. For a bearish setup a fall counts as positive." />
                     <Th label="Chance" title="Chance of profit" className="text-right" sort={sortLink("pop")} info="The share of modelled outcomes in which the trade sells for more than it cost." />
                     <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." />
@@ -487,10 +489,10 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
               <PanelTitle>
                 Who is drifting now
                 <Info title="Who is drifting now" side="bottom">
-                  Lines show how the biggest beats and misses moved on average after reporting, against the S&amp;P 500; the
-                  shaded zone is the first reaction, the rest is the slow drift. Each dot is a stock that reported in the last
-                  60 sessions, placed by days since its report and its return so far. Dots above their line are ahead of the
-                  average.
+                  Lines show how the biggest beats and misses moved on average after reporting, against the average
+                  reporting stock; the shaded zone is the first reaction, the rest is the slow drift. Each dot is a stock that
+                  reported in the last 60 sessions, placed by days since its report and its return so far, also against the
+                  average reporting stock. Dots above their line are ahead of the average.
                 </Info>
               </PanelTitle>
             </PanelHeader>
@@ -503,12 +505,12 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   label: r.ticker,
                   href: `/stocks/${encodeURIComponent(r.ticker)}`,
                   day: r.days_elapsed,
-                  car: r.reaction + (r.drift_to_date ?? 0),
+                  car: r.reaction + (r.drift_to_date ?? 0) - averageAt(r.days_elapsed),
                   group: r.decile >= 9 ? "top" : "bottom",
                   detail: `Surprise ${formatSignedPctFine(r.surprise, 2)} of price · ${r.decile >= 9 ? "top" : "bottom"} fifth`,
                 }))}
                 xLabel="Trading days since the report"
-                yLabel="return vs the S&P 500"
+                yLabel="return vs the average reporting stock"
               />
             </PanelBody>
           </Panel>

@@ -3,12 +3,19 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { breakEvenDrift, bsPrice, evaluate } from "./option-lab.ts"
-import { assumptionsOf, chooseTrades, DRIFT_RETENTION, latestRun, legsLabel, retainedCurve, toEngine, toTodaySetup } from "./drift-setups.ts"
+import { neutralPath } from "./drift-paths.ts"
+import { assumptionsOf, chooseTrades, expectedCurve, latestRun, legsLabel, toEngine, toTodaySetup } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
-  point(9, -1, 0.5), point(9, 0, 0), point(10, 0, 0), point(9, 1, 0.01, 300), point(10, 1, 0.03, 100),
-  point(9, 3, 0.05, 1), point(1, 0, 0), point(1, 1, -0.02), point(2, 1, -0.04), point(5, 1, 0.9),
+  point(9, -1, 0.5), point(10, -1, 0.5), point(1, -1, 0.5), point(9, 0, 0), point(10, 0, 0), point(1, 0, 0),
+  point(9, 1, 0.01, 300), point(10, 1, 0.03, 100), point(9, 3, 0.05, 1), point(1, 1, -0.02), point(2, 1, -0.04), point(5, 1, 0.03),
+]
+// Decile 10 gains 0.1% a day after day 2 and decile 5 nothing, so the top fifth runs ahead of the average stock.
+const long = [
+  ...curve,
+  ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100)),
+  ...Array.from({ length: 60 }, (_, d) => point(5, d + 2, 0, 100)),
 ]
 // Yahoo's iv column is deliberately wrong here: the engine must take volatility from the mid.
 const MID_100 = bsPrice("C", 100, 100, 0.04, 0.3, (Date.parse("2027-03-19") - Date.parse("2026-12-07")) / 86400000 / 365)
@@ -23,38 +30,36 @@ const row = {
   note: null, fetched_at: "2026-12-05T00:00:00Z", beta: 1,
 } as Parameters<typeof toEngine>[0]
 
-test("bull uses deciles 9-10 weighted by events, indexed by day, filling a day with no events", () => {
+test("bull is deciles 9-10 against all deciles, indexed by day, a day with only the side's events adding nothing", () => {
   const { setup } = toEngine(row, curve)!
   assert.equal(setup.curve.length, 4)
   assert.equal(setup.curve[0], 0)
-  assert.ok(Math.abs(setup.curve[1] - 0.015) < 1e-12)
+  // day 1: the side's mean step 0.015 less the all-decile mean step (3 + 3 - 0.02 - 0.04 + 0.03) / 403
+  assert.ok(Math.abs(setup.curve[1] - (0.015 - 5.97 / 403)) < 1e-12)
   assert.equal(setup.curve[2], setup.curve[1])
-  assert.equal(setup.curve[3], 0.05)
+  assert.equal(setup.curve[3], setup.curve[1])
 })
 
-test("the study's drift after the current day is cut to 74%, about that day, and its standard error is left raw", () => {
-  assert.equal(DRIFT_RETENTION, 0.74)
+test("the expected curve is the cumulative neutral path from day 0, and toEngine uses it from any day with the standard error raw", () => {
+  const fromPath = (bull: boolean) =>
+    neutralPath(long, bull ? [9, 10] : [1, 2]).filter((p) => p.day >= 0).reduce<number[]>((out, { day, car }) => {
+      while (out.length < day) out.push(out.at(-1) ?? 0)
+      out[day] = car
+      return out
+    }, [])
+  assert.deepEqual(expectedCurve(long, true), fromPath(true))
+  assert.deepEqual(expectedCurve(long, false), fromPath(false))
+  assert.equal(expectedCurve(long, true).length, 62)
+  const bull = expectedCurve(long, true)
+  assert.deepEqual(toEngine({ ...row, days_elapsed: 1 }, long)!.setup.curve, bull)
+  assert.deepEqual(toEngine({ ...row, days_elapsed: 0 }, long)!.setup.curve, bull)
   const driftSe = [null, null, 0.01, 0.02]
-  const { setup } = toEngine({ ...row, days_elapsed: 1, drift_se: driftSe }, curve)!
-  assert.deepEqual(setup.curve.slice(0, 3), [0, 0.015, 0.015])
-  assert.ok(Math.abs(setup.curve[3] - (0.015 + 0.74 * (0.05 - 0.015))) < 1e-12)
-  assert.deepEqual(setup.driftSe, driftSe)
-  const fromStart = toEngine({ ...row, days_elapsed: 0 }, curve)!.setup.curve
-  assert.deepEqual(fromStart.map((v) => +v.toFixed(12)), [0, 0.74 * 0.015, 0.74 * 0.015, 0.74 * 0.05].map((v) => +v.toFixed(12)))
-})
-
-test("retainedCurve leaves days up to the current one alone, cuts later ones about it, and is what toEngine uses", () => {
-  const raw = retainedCurve(curve, true, 3)
-  const cut = retainedCurve(curve, true, 1)
-  assert.deepEqual(cut.slice(0, 2), raw.slice(0, 2))
-  assert.ok(Math.abs(cut[2] - (raw[1] + DRIFT_RETENTION * (raw[2] - raw[1]))) < 1e-12)
-  assert.ok(Math.abs(cut[3] - (raw[1] + DRIFT_RETENTION * (raw[3] - raw[1]))) < 1e-12)
-  assert.deepEqual(toEngine({ ...row, days_elapsed: 1 }, curve)!.setup.curve, cut)
+  assert.deepEqual(toEngine({ ...row, days_elapsed: 1, drift_se: driftSe }, curve)!.setup.driftSe, driftSe)
 })
 
 test("bear uses deciles 1-2 and the row's own fields", () => {
   const { setup } = toEngine({ ...row, side: "bear", decile: 1 }, curve)!
-  assert.ok(Math.abs(setup.curve[1] + 0.03) < 1e-12)
+  assert.ok(Math.abs(setup.curve[1] - (-0.03 - 5.97 / 403)) < 1e-12)
   assert.deepEqual(
     [setup.side, setup.spot, setup.entryDate, setup.nextReport, setup.daysElapsed, setup.rate],
     ["bear", 100, "2026-12-07", "2027-02-10", 20, 0.04],
@@ -104,7 +109,6 @@ test("the row's drift standard errors reach the engine and each choice carries i
   assert.equal(toEngine(row, curve)!.setup.driftSe, undefined)
   const driftSe = Array.from({ length: 61 }, (_, d) => (d > 20 ? 0.001 : null))
   assert.deepEqual(toEngine({ ...row, drift_se: driftSe }, curve)!.setup.driftSe, driftSe)
-  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const choice = chooseTrades({ ...row, days_elapsed: 1, drift_se: driftSe.map((_, d) => (d > 1 ? 0.001 : null)) }, long)?.any
   assert.ok(choice && typeof choice === "object" && typeof choice.cautiousDriftReturn === "number")
   const none = chooseTrades({ ...row, days_elapsed: 1 }, long)?.any
@@ -118,7 +122,6 @@ test("the stock's beta goes to the engine, and a missing one stays null", () => 
 })
 
 test("both sides are priced market-neutral, so a bull row needs no beta", () => {
-  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   assert.equal(assumptionsOf(row).hedgeMarket, true)
   assert.equal(assumptionsOf({ ...row, side: "bear" }).hedgeMarket, true)
   const pick = chooseTrades({ ...row, days_elapsed: 1, beta: null }, long)?.any
@@ -128,7 +131,6 @@ test("both sides are priced market-neutral, so a bull row needs no beta", () => 
 })
 
 test("chooseTrades prices with the stock's own vol ratio, and with the default when it has none", () => {
-  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const ret = (r: typeof row) => {
     const pick = chooseTrades({ ...r, days_elapsed: 1 }, long)?.any
     assert.ok(pick && typeof pick === "object")
@@ -143,7 +145,6 @@ test("chooseTrades prices with the stock's own vol ratio, and with the default w
 })
 
 test("each choice carries the study's drift to its exit, that drift's standard error and the break-even drift", () => {
-  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const driftSe = Array.from({ length: 61 }, (_, d) => (d > 1 ? 0.0005 * d : null))
   const r = { ...row, days_elapsed: 1, drift_se: driftSe }
   const choice = chooseTrades(r, long)?.any
@@ -169,7 +170,6 @@ test("toTodaySetup drops the chain and drift_se and keeps the choices", () => {
 })
 
 test("a kind with no liquid trade says why: thin quotes, or no trade at all without a chain", () => {
-  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const illiquid = row.chain!.map(([e, t, k, b, a, iv]) => [e, t, k, b, a, iv, 5, 0])
   assert.equal(chooseTrades({ ...row, days_elapsed: 1, chain: illiquid } as typeof row, long)?.any, "thin quotes")
   assert.equal(chooseTrades({ ...row, days_elapsed: 1, chain: [] }, long), null)
