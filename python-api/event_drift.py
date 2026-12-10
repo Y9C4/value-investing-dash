@@ -6,6 +6,7 @@ Path maths copies drift.events: vs ^GSPC, a 62-day path from day -1, drift from 
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
 import time
 
@@ -235,7 +236,7 @@ def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame, pd.Dat
                 df[c] = pd.to_datetime(df[c])
         out.append(df)
     if extend:
-        import history
+        history = importlib.import_module("history")  # --extend only; research code that stays out of the image
 
         r = history.root()
         out = [history.splice_prices(out[0], r), history.splice_earnings(out[1], r), history.splice_divs(out[2], r)]
@@ -283,7 +284,7 @@ def main() -> int:
     for c, s, t, q in decile_spread(e2, ["ar0"] + cols):
         print(f"| {c} | {_fmt(s * 100)} | {_fmt(t)} | {q} |")
     if args.extend:
-        import history
+        history = importlib.import_module("history")
 
         srw = history.splice_events(px, history.root())
         print("\n## PEAD on the SRW SUE basis (history.py events; abnormal vs ^GSPC, paths capped at the next report, quarterly top - bottom decile)")

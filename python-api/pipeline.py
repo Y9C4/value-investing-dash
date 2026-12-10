@@ -5,7 +5,7 @@ Replaces backfill.py. The stages, in dependency order:
     prices          ingest.prices          raw.daily_prices, dividends, splits
     factor_returns  ingest.factor_returns  raw.factor_returns
     fundamentals    ingest.fundamentals    raw.statement_items, shares, earnings, profiles
-    refresh         warehouse.refresh()    every derived number, then drift.refresh(), then the frontier snapshot
+    refresh         warehouse.refresh()    every derived number, then drift and anomaly signals, then the frontier snapshot
 
 Each stage is recorded in public.job_runs, which is what the site's freshness
 strip reads. The refresh does in SQL, in a few seconds, what the old
@@ -18,6 +18,7 @@ import logging
 import time
 from typing import Callable
 
+import anomaly_signals
 import drift
 import dw
 import frontier
@@ -99,6 +100,7 @@ def _refresh_warehouse() -> dict:
 
         isolated("drift", "drift", lambda: drift.refresh(conn))
         isolated("drift_setups", "drift setups", lambda: drift.snapshot_setups(conn))
+        isolated("drift_signals", "drift signals", lambda: anomaly_signals.run(conn))
         isolated("drift_calibration", "drift calibration", lambda: drift.refresh_calibration(conn))
     stocks = summary.get("stocks") or 0
     return {

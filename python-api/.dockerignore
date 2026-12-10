@@ -19,9 +19,8 @@ data/*
 !data/sp500_tickers.json
 
 # Research and study code. main.py never imports these (checked by tests/test_image_files.py).
-calendar_drift.py
+anomaly_local.py
 drift_revenue.py
-event_drift.py
 filing_drift.py
 history.py
 insider_drift.py

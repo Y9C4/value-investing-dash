@@ -172,3 +172,53 @@ def test_with_paths_keeps_nan_drift_columns_when_no_event_has_prices():
         out = idr.with_paths(px, idr.merge_events(rows(spec), DATES.to_numpy()), {})
         assert out.empty and {"drift_20", "drift_60", "drift_20_known", "drift_60_known", "day0_known"} <= set(out.columns)
         assert cd.stat(out.assign(quarter=pd.PeriodIndex([], freq="Q")), "drift_20")[2] == 0
+
+
+def form4_xml(issuer="0000320193", form="4"):
+    def tx(code, price, side):
+        value = lambda tag, v: f"<{tag}><value>{v}</value></{tag}>" if v is not None else f"<{tag}/>"
+        return (f"<nonDerivativeTransaction>{value('transactionDate', '2026-10-01-05:00')}"
+                f"<transactionCoding><transactionCode>{code}</transactionCode></transactionCoding><transactionAmounts>"
+                f"{value('transactionShares', 100)}{value('transactionPricePerShare', price)}"
+                f"{value('transactionAcquiredDisposedCode', side)}</transactionAmounts></nonDerivativeTransaction>")
+
+    def owner(cik, director, officer):
+        return (f"<reportingOwner><reportingOwnerId><rptOwnerCik>{cik}</rptOwnerCik></reportingOwnerId><reportingOwnerRelationship>"
+                f"<isDirector>{director}</isDirector><isOfficer>{officer}</isOfficer></reportingOwnerRelationship></reportingOwner>")
+
+    return (f'<?xml version="1.0"?><ownershipDocument><documentType>{form}</documentType><issuer><issuerCik>{issuer}</issuerCik></issuer>'
+            f"{owner('0000000010', '1', 'true')}{owner('0000000011', 'false', '0')}<nonDerivativeTable>"
+            f"{tx('P', 10.5, 'A')}{tx('M', 1, 'A')}{tx('S', None, 'D')}</nonDerivativeTable></ownershipDocument>").encode()
+
+
+def test_parse_form4_gives_the_columns_of_the_data_sets():
+    df = insiders.parse_form4(form4_xml(), "a1", "2026-10-02", {320193: "AAPL"})
+    assert list(df.columns) == insiders.COLUMNS
+    assert sorted(zip(df.owner_cik, df.code, df.trans_sk)) == [(10, "P", "0"), (10, "S", "2"), (11, "P", "0"), (11, "S", "2")]
+    p = df[(df.owner_cik == 10) & (df.code == "P")].iloc[0]
+    assert (p.ticker, p.issuer_cik, p.doc_type, p.shares, p.price, p.acquired_disposed) == ("AAPL", 320193, "4", 100, 10.5, "A")
+    assert p.filing_date == pd.Timestamp("2026-10-02") and p.trans_date == pd.Timestamp("2026-10-01")
+    assert p.is_director and p.is_officer and not df[df.owner_cik == 11].iloc[0][["is_director", "is_officer"]].any()
+    assert np.isnan(df[df.code == "S"].price).all()
+    assert df.owner_cik.dtype == "int64" and df.issuer_cik.dtype == "int64" and df.is_officer.dtype == bool
+    assert insiders.parse_form4(form4_xml(issuer="999"), "a2", "2026-10-02", {320193: "AAPL"}).empty
+    assert insiders.parse_form4(form4_xml(form="3"), "a3", "2026-10-02", {320193: "AAPL"}).empty
+    r = idr.purchases(df, pd.DataFrame(columns=["ticker", "owner_cik", "year", "grade"]), "P")
+    assert r.dollars.sum() == 1050 and set(r.grp) == {10}  # one joint filing
+
+
+def test_a_rerun_reads_only_new_accessions(tmp_path, monkeypatch):
+    listed = [("a1", "2026-10-02", "u1")]
+    monkeypatch.setattr(insiders, "cik_map", lambda client, tickers: {320193: "AAPL"})
+    monkeypatch.setattr(insiders, "list_form4", lambda client, cik, since: list(listed))
+    read = []
+
+    class Client:
+        def get(self, url):
+            read.append(url)
+            return type("R", (), {"content": form4_xml(), "raise_for_status": lambda self: None})()
+
+    first = insiders.fetch_recent(Client(), ["AAPL"], tmp_path, "2026-09-30")
+    listed.append(("a2", "2026-10-05", "u2"))
+    again = insiders.fetch_recent(Client(), ["AAPL"], tmp_path, "2026-09-30")
+    assert read == ["u1", "u2"] and len(first) == 4 and len(again) == 8

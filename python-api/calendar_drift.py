@@ -6,6 +6,7 @@ Abnormal return = a stock's return minus the equal-weighted universe mean that d
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
 import time
 
@@ -18,6 +19,8 @@ import event_drift as ed
 BEFORE, LATE, HISTORY = 6, 5, 20  # entry sessions before expected; sessions past expected that make a report late; EPS quarters
 MIN_N, MIN_QUARTERS, T_BAR, MIN_BREAK = 300, 30, 3.0, 100
 SPLIT = pd.Timestamp("2021-01-01")
+YEAR_ON = pd.Timedelta(days=364)  # the same weekday a year later
+JUST_OUT = pd.Timedelta(days=45)  # a report this close before an expected date is that quarter's, already made
 
 
 def benchmark(px: pd.DataFrame) -> pd.DataFrame:
@@ -34,7 +37,7 @@ def calendar(earnings: pd.DataFrame, keep_missing: bool = False) -> pd.DataFrame
     e = (earnings if keep_missing else earnings.dropna(subset=["reported_eps"])).sort_values(["ticker", "report_date"]).reset_index(drop=True)
     g = e.groupby("ticker")
     back4 = g.report_date.shift(4)
-    e["expected"] = (back4 + pd.Timedelta(days=364)).where((e.report_date - back4).dt.days.between(300, 430))
+    e["expected"] = (back4 + YEAR_ON).where((e.report_date - back4).dt.days.between(300, 430))
     # window = quarters i-20..i-1, whose element 16 is i-4
     rank = g.reported_eps.transform(lambda s: s.shift(1).rolling(HISTORY).apply(
         lambda w: ((w < w[HISTORY - 4]).sum() + ((w == w[HISTORY - 4]).sum() - 1) / 2) / (HISTORY - 1), raw=True))
@@ -63,12 +66,27 @@ def windows(px: pd.DataFrame, cal: pd.DataFrame) -> pd.DataFrame:
         g, n0, ne = g[ok], n0[ok], ne[ok]
         end, entry, late = car[n0 + 1], ne - BEFORE, ne + LATE
         kept = (n0 > entry + 1) & (n0 <= late)  # H-A1 is a report on schedule; later ones are H-A3's
+        sold = np.minimum(n0, late) + 1  # ret_trade, no hindsight: late reporters held too, to expected+6
         out.append(g.assign(entry_date=dates[entry], day0=dates[n0], kept=kept, late=n0 > late,
                             ret_a1=np.where(kept, end - car[entry], np.nan),
-                            ret_a3=np.where(n0 > late, end - car[np.minimum(late, len(dates) - 1)], np.nan)))
+                            ret_a3=np.where(n0 > late, end - car[np.minimum(late, len(dates) - 1)], np.nan),
+                            exit_date=dates[sold], ret_trade=np.where(n0 > entry + 1, car[sold] - car[entry], np.nan)))
     if not out:
-        return cal.iloc[:0].assign(entry_date=pd.NaT, day0=pd.NaT, kept=False, late=False, ret_a1=np.nan, ret_a3=np.nan)
+        return cal.iloc[:0].assign(entry_date=pd.NaT, day0=pd.NaT, kept=False, late=False, ret_a1=np.nan, ret_a3=np.nan,
+                                   exit_date=pd.NaT, ret_trade=np.nan)
     return pd.concat(out, ignore_index=True)
+
+
+def upcoming(earnings: pd.DataFrame, sessions: np.ndarray, last: int) -> pd.DataFrame:
+    """H-A1's matches now: ticker, expected, entry (index into `sessions`) for reports not yet made whose entry, as in windows(),
+    is at most the session after `last` (the latest close) and whose latest exit is still ahead. `sessions` runs past `last`."""
+    e = earnings.sort_values(["ticker", "report_date"])
+    four = e.dropna(subset=["reported_eps"]).groupby("ticker").nth(-4)  # calendar()'s four back, seen from the next report
+    expected = four.set_index("ticker").report_date + YEAR_ON
+    expected = expected[expected - e.groupby("ticker").report_date.max().reindex(expected.index) > JUST_OUT]
+    ne = np.searchsorted(sessions, expected.to_numpy())
+    now = (ne - BEFORE <= last + 1) & (ne + LATE + 1 > last)
+    return pd.DataFrame({"ticker": expected.index[now], "expected": expected.to_numpy()[now], "entry": ne[now] - BEFORE})
 
 
 def quintiles(w: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -160,7 +178,7 @@ def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
                       columns=["ticker", "report_date", "reported_eps"])
     px["date"], er["report_date"] = pd.to_datetime(px.date), pd.to_datetime(er.report_date)
     if extend:
-        import history
+        history = importlib.import_module("history")  # --extend only; research code that stays out of the image
 
         px, er = history.splice_prices(px, history.root()), history.splice_earnings(er, history.root())
     return px, er

@@ -13,7 +13,9 @@ import os
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pandas as pd
@@ -65,6 +67,94 @@ def extract(path: Path, cik_to_ticker: dict[int, str]) -> pd.DataFrame:
         "shares": pd.to_numeric(df.TRANS_SHARES, errors="coerce"), "price": pd.to_numeric(df.TRANS_PRICEPERSHARE, errors="coerce"),
         "acquired_disposed": df.TRANS_ACQUIRED_DISP_CD})
     return out.dropna(subset=["filing_date", "trans_date", "owner_cik"]).astype({"owner_cik": "int64"}).reset_index(drop=True)
+
+
+def parse_form4(xml: bytes, accession: str, filed: str, cik_to_ticker: dict[int, str]) -> pd.DataFrame:
+    """One filing's non-derivative P/S rows with extract()'s columns; empty for an issuer outside the map."""
+    doc = ET.fromstring(xml)
+
+    def text(node, path: str) -> str:
+        return (node.findtext(path) or "").strip()
+
+    form, cik = text(doc, "documentType"), int(text(doc, "issuer/issuerCik") or 0)
+    trades = doc.findall("nonDerivativeTable/nonDerivativeTransaction") if form in DOC_TYPES and cik in cik_to_ticker else []
+    rows = []
+    for i, t in enumerate(trades):
+        code = text(t, "transactionCoding/transactionCode")
+        if code not in CODES:
+            continue
+        for o in doc.findall("reportingOwner"):
+            role = "reportingOwnerRelationship/"
+            rows.append((cik_to_ticker[cik], cik, accession, str(i), form, filed, text(o, "reportingOwnerId/rptOwnerCik"),
+                         text(o, role + "isDirector") in ("1", "true"), text(o, role + "isOfficer") in ("1", "true"),
+                         text(t, "transactionDate/value")[:10], code, text(t, "transactionAmounts/transactionShares/value"),
+                         text(t, "transactionAmounts/transactionPricePerShare/value"),
+                         text(t, "transactionAmounts/transactionAcquiredDisposedCode/value")))
+    return typed(pd.DataFrame(rows, columns=COLUMNS))
+
+
+def typed(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.assign(**{c: pd.to_datetime(df[c], errors="coerce") for c in ("filing_date", "trans_date")},
+                   **{c: pd.to_numeric(df[c], errors="coerce").astype("float64") for c in ("owner_cik", "shares", "price")})
+    return df.dropna(subset=["filing_date", "trans_date", "owner_cik"]).astype(
+        {"issuer_cik": "int64", "owner_cik": "int64", "is_director": bool, "is_officer": bool}).reset_index(drop=True)
+
+
+def list_form4(client: edgar.Client, cik: int, since: str) -> list[tuple[str, str, str]]:
+    """(accession, filing date, URL of the XML) of the issuer's CIK for Forms 4, 4/A and 5 filed after `since`."""
+    js = edgar.get_json(client, f"{edgar.SUBMISSIONS}CIK{cik:010d}.json")
+    out = []
+    for page in [js] + [edgar.get_json(client, edgar.SUBMISSIONS + n) for n in edgar.older_pages(js, since)]:
+        c = page.get("filings", {}).get("recent", page)
+        for acc, form, filed, doc in zip(c["accessionNumber"], c["form"], c["filingDate"], c["primaryDocument"]):
+            if form in DOC_TYPES and filed > since:
+                # primaryDocument is the XSL rendering; the raw XML has the same name, one folder up
+                out.append((acc, filed, f"{edgar.ARCHIVES}{cik}/{acc.replace('-', '')}/{doc.split('/')[-1]}"))
+    return out
+
+
+def fetch_recent(client: edgar.Client, tickers: list[str], root: Path, since: str) -> pd.DataFrame:
+    """P/S rows of universe issuers filed after `since`. Cached: a rerun reads only accessions it has not parsed."""
+    root.mkdir(parents=True, exist_ok=True)
+    cmap = cik_map(client, tickers)
+    path, seen_path = root / "recent.parquet", root / "recent_seen.txt"
+    parts = [pd.read_parquet(path)] if path.exists() else [typed(pd.DataFrame(columns=COLUMNS))]
+    seen = set(seen_path.read_text().split()) if seen_path.exists() else set()
+
+    def save() -> pd.DataFrame:
+        df = pd.concat(parts, ignore_index=True).drop_duplicates(["accession", "trans_sk", "owner_cik"])
+        df.to_parquet(path.with_suffix(".tmp"), index=False)
+        os.replace(path.with_suffix(".tmp"), path)  # rows first: a kill before `seen` only re-reads, and duplicates are dropped
+        seen_path.with_suffix(".tmp").write_text(" ".join(sorted(seen)))
+        os.replace(seen_path.with_suffix(".tmp"), seen_path)
+        return df
+
+    def read(url: str, accession: str, filed: str) -> pd.DataFrame:
+        r = client.get(url)
+        r.raise_for_status()
+        return parse_form4(r.content, accession, filed, cmap)
+
+    failed = 0
+    with ThreadPoolExecutor(edgar.WORKERS) as pool:
+        # a filing listed under two issuers' CIKs (one owns the other) is read once
+        todo = {a: (url, a, filed) for rows in pool.map(lambda c: list_form4(client, c, since), cmap)
+                for a, filed, url in rows if a not in seen}
+        print(f"{len(todo)} Form 4 filings to fetch", file=sys.stderr)
+        futures = {pool.submit(read, *args): a for a, args in todo.items()}
+        for done, f in enumerate(as_completed(futures), 1):
+            try:
+                parts.append(f.result())
+                seen.add(futures[f])
+            except Exception as e:  # not marked seen: read again next run
+                failed += 1
+                print(f"{futures[f]}: {type(e).__name__}", file=sys.stderr)
+            if done % edgar.SAVE_EVERY == 0:
+                save()
+                print(f"{done}/{len(todo)}", file=sys.stderr)
+    out = save()
+    if failed > max(5, len(todo) // 100):
+        raise RuntimeError(f"{failed} of {len(todo)} Form 4 filings failed")
+    return out
 
 
 def download(client: edgar.Client, url: str, dest: Path) -> int:

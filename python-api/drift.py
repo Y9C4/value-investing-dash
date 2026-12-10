@@ -34,6 +34,19 @@ log = logging.getLogger(__name__)
 _HOLIDAYS = USFederalHolidayCalendar().holidays("2024-01-01", "2035-12-31").values.astype("datetime64[D]")
 
 
+# Adjusted beta (Blume) of `l.ticker` on ^GSPC over the latest 252 returns; the study is against ^GSPC.
+BETA_SQL = (
+    "(select case when count(*) >= 120 then 0.67 * regr_slope(x.s, x.m) + 0.33 end from ("
+    "  select ln(y.adj_close / lag(y.adj_close) over w) s, ln(y.mc / lag(y.mc) over w) m,"
+    "         row_number() over (order by y.date desc) rn"
+    "  from (select p.date, p.adj_close, g.close mc from raw.daily_prices p"
+    "   join raw.daily_prices g on g.ticker = '^GSPC' and g.date = p.date"
+    "   where p.ticker = l.ticker and p.adj_close > 0 and g.close > 0"
+    "   order by p.date desc limit 253) y window w as (order by y.date)) x"
+    " where x.rn <= 252 and x.s is not null)"
+)
+
+
 def refresh(conn: psycopg.Connection) -> dict:
     """Rebuild drift.events, curve and spread. See drift.refresh()."""
     with conn.cursor() as cur:
@@ -167,6 +180,27 @@ def _timing(tk, report_date: date) -> tuple[datetime | None, str]:
     return None, "unknown"
 
 
+def fetch_chain(tk, entry: date, next_report: date) -> dict:
+    """spot, spot_at, chain and note over the expiries from entry + 7 days to the next report + 60; a Yahoo failure raises."""
+    out = {"spot": None, "spot_at": None, "chain": None, "note": None}
+    expiries = [e for e in tk.options
+                if entry + timedelta(days=7) <= date.fromisoformat(e) <= next_report + timedelta(days=60)]
+    if not expiries:
+        return out | {"note": "no listed expiry in range"}
+
+    quotes: list[list] = []
+    for expiry in expiries:
+        chain = tk.option_chain(expiry)
+        if out["spot"] is None:
+            out["spot"] = float(chain.underlying["regularMarketPrice"])
+            out["spot_at"] = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
+        quotes += _quotes(chain.calls, expiry, "C", out["spot"]) + _quotes(chain.puts, expiry, "P", out["spot"])
+    if not quotes:
+        out["note"] = "no quoted strikes"
+    out["chain"] = quotes or None
+    return out
+
+
 def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
     """A drift.setups row for one candidate; any Yahoo option fetch failure raises, so a ticker is whole or absent."""
     tk = client(cand["ticker"])
@@ -177,24 +211,9 @@ def build_setup(cand: dict, last_session: date, rate: float, client) -> dict:
     row = cand | {
         "announced_at": announced_at, "timing": timing,
         "side": "bull" if bull else "bear", "entry_date": entry, "next_report": next_report,
-        "next_report_estimated": estimated, "rate": rate, "spot": None, "spot_at": None, "chain": None, "note": None,
+        "next_report_estimated": estimated, "rate": rate,
     }
-    expiries = [e for e in tk.options
-                if entry + timedelta(days=7) <= date.fromisoformat(e) <= next_report + timedelta(days=60)]
-    if not expiries:
-        return row | {"note": "no listed expiry in range"}
-
-    quotes: list[list] = []
-    for expiry in expiries:
-        chain = tk.option_chain(expiry)
-        if row["spot"] is None:
-            row["spot"] = float(chain.underlying["regularMarketPrice"])
-            row["spot_at"] = datetime.fromtimestamp(chain.underlying["regularMarketTime"], tz=timezone.utc)
-        quotes += _quotes(chain.calls, expiry, "C", row["spot"]) + _quotes(chain.puts, expiry, "P", row["spot"])
-    if not quotes:
-        row["note"] = "no quoted strikes"
-    row["chain"] = quotes or None
-    return row
+    return row | fetch_chain(tk, entry, next_report)
 
 
 SETUP_COLUMNS = (
@@ -283,15 +302,7 @@ def snapshot_setups(conn: psycopg.Connection, ticker_client=yf.Ticker) -> dict:
             " (select q.d from (select e.report_date d from raw.earnings e"
             "  where e.ticker = l.ticker and e.report_date < l.report_date"
             "  order by e.report_date desc offset 2 limit 1) q where l.report_date - q.d between 250 and 300)"
-            # adjusted beta (Blume) on ^GSPC over the latest 252 returns; the study is against ^GSPC
-            ", (select case when count(*) >= 120 then 0.67 * regr_slope(x.s, x.m) + 0.33 end from ("
-            "  select ln(y.adj_close / lag(y.adj_close) over w) s, ln(y.mc / lag(y.mc) over w) m,"
-            "         row_number() over (order by y.date desc) rn"
-            "  from (select p.date, p.adj_close, g.close mc from raw.daily_prices p"
-            "   join raw.daily_prices g on g.ticker = '^GSPC' and g.date = p.date"
-            "   where p.ticker = l.ticker and p.adj_close > 0 and g.close > 0"
-            "   order by p.date desc limit 253) y window w as (order by y.date)) x"
-            " where x.rn <= 252 and x.s is not null)"
+            f", {BETA_SQL}"
             # no reaction yet means day +1 is not in raw.daily_prices: the setup would be priced before it
             " from public.drift_latest l where decile in (1, 2, 9, 10) and in_window and reaction is not null order by ticker"
         )
