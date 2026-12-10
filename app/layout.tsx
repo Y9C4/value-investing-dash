@@ -9,6 +9,8 @@ import { isDataPageEnabled } from "@/lib/market-data-service";
 import { SITE_URL } from "@/lib/site-url";
 import { loadUniverse } from "@/lib/universe";
 import { cn } from "@/lib/utils";
+import { SpeedInsights } from "@vercel/speed-insights/next"
+import { Analytics } from "@vercel/analytics/next"
 
 // IBM Plex Sans at 600 for display (titles, stock names, verdict sentences):
 // a sleek, slightly squared sans that reads as a heading beside the UI face
@@ -80,6 +82,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   }));
 
   return (
+    <>
+    <Analytics />
+    <SpeedInsights />
     <html
       lang="en"
       // The theme script sets data-theme before React hydrates.
@@ -115,5 +120,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         </AppShell>
       </body>
     </html>
+    </>
   );
 }
