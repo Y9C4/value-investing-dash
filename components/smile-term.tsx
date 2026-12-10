@@ -57,7 +57,7 @@ export function SmileTerm({ quotes, spot, expiry, nextReport }: { quotes: Quote[
         <PanelTitle>
           Smile and term structure
           <Info title="Smile and term structure" side="bottom">
-            Implied volatility, always solved from each contract&rsquo;s mid price. Left: volatility by strike for the selected trade&rsquo;s expiry, calls and puts, with spot marked. A steeper left side means the market pays more for downside protection. Right: volatility at the strike nearest spot for each expiry. Expiries after the next report span that earnings event, so they carry its premium.
+            Implied volatility solved from each contract&rsquo;s mid price. Left: by strike for the selected expiry; a steeper left side means a higher price for downside protection. Right: at the strike nearest spot per expiry. Expiries after the next report carry that earnings premium.
           </Info>
         </PanelTitle>
         <PanelMeta>next report {fmtDate(nextReport)}</PanelMeta>
@@ -103,7 +103,7 @@ export function SmileTerm({ quotes, spot, expiry, nextReport }: { quotes: Quote[
           <ChartContainer config={TERM} className="aspect-auto h-64 w-full" role="img" aria-label="At-the-money implied volatility by expiry; expiries after the next report are highlighted.">
             <BarChart data={term} margin={{ left: 4, right: 12, top: 20, bottom: 12 }}>
               <CartesianGrid vertical={false} stroke="var(--color-grid)" />
-              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={6} interval={0} fontSize={11} height={44} />
+              <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={6} interval="preserveStartEnd" minTickGap={12} fontSize={11} height={44} />
               <YAxis tickLine={false} axisLine={false} width={40} tickFormatter={pct0} />
               <ReferenceLine x={shortExpiry(expiry)} stroke="var(--color-foreground)" strokeDasharray="4 3" label={{ value: "Selected", position: "top", fill: "var(--color-foreground)", fontSize: 11 }} />
               <ChartTooltip

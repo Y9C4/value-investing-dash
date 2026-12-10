@@ -8,6 +8,7 @@ import { PrintTheme } from "@/components/print-theme"
 import { SetupAnalyst } from "@/components/setup-analyst"
 import { SetupContextChart } from "@/components/setup-context-chart"
 import { SharePanel } from "@/components/share-panel"
+import { Panel, PanelBody, PanelHeader, PanelTitle, Stat, StatStrip } from "@/components/ui/panel"
 import { readStoredCloses } from "@/lib/closes"
 import { loadDriftSetups, loadDriftStudy, loadLatestDrift, loadLatestRun } from "@/lib/drift"
 import { assessSignal } from "@/lib/drift-signal"
@@ -54,6 +55,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
     })
   const sharePanel = setup && curve && (
     <SharePanel
+      key="shares"
       side={setup.side}
       shares={shareTrade({
         side: setup.side,
@@ -70,35 +72,31 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
     />
   )
 
-  const facts = setup && (
-    <p className="font-figure text-sm text-muted-foreground">
-      {setup.side === "bull" ? "Bullish" : "Bearish"} · D{setup.decile}
-      {setup.surprise !== null && ` · surprise ${formatSignedPctFine(setup.surprise, 2)} of price`} · day {setup.days_elapsed} of 60
-      {setup.spot !== null && ` · $${setup.spot.toFixed(2)}`}
-      {setup.drift_to_date !== null && ` · drift so far ${formatSignedPctFine(setup.drift_to_date, 1)}`}
-      {setup.timing && setup.timing !== "unknown" && ` · reported ${TIMING_LABEL[setup.timing]}`}
-      {stale && <span className="text-overvalued"> · quotes from {QUOTE_DATE.format(new Date(setup.fetched_at))}, not in the latest refresh</span>}
-    </p>
-  )
+  const facts: [string, string | null | undefined | false][] = setup
+    ? [
+        ["Direction", setup.side === "bull" ? "Bullish" : "Bearish"],
+        ["Surprise decile", `D${setup.decile}`],
+        ["Surprise, of price", setup.surprise !== null && formatSignedPctFine(setup.surprise, 2)],
+        ["Drift window", `day ${setup.days_elapsed} of 60`],
+        ["Price", setup.spot !== null && `$${setup.spot.toFixed(2)}`],
+        ["Drift so far", setup.drift_to_date !== null && formatSignedPctFine(setup.drift_to_date, 1)],
+        ["Reported", setup.timing && setup.timing !== "unknown" && TIMING_LABEL[setup.timing]],
+      ]
+    : []
 
-  const why = setup && (
-    <section aria-labelledby="why" className="flex flex-col gap-3">
-      <h3 id="why" className="font-heading text-xl leading-snug">Why</h3>
-      {facts}
-      {candles && curve && (
-        <SetupContextChart
-          candles={candles}
-          reportDate={setup.report_date}
-          daysElapsed={setup.days_elapsed}
-          side={setup.side}
-          expected={curve.map((car, day) => ({ day, car }))}
-        />
-      )}
-    </section>
+  const chart = setup && candles && curve && (
+    <SetupContextChart
+      key="chart"
+      candles={candles}
+      reportDate={setup.report_date}
+      daysElapsed={setup.days_elapsed}
+      side={setup.side}
+      expected={curve.map((car, day) => ({ day, car }))}
+    />
   )
 
   return (
-    <div className="flex flex-col gap-6 px-6 py-6 lg:px-10">
+    <div className="flex flex-col gap-4 px-6 py-6 lg:px-10">
       <Breadcrumbs items={[{ label: "Anomalies", href: "/anomalies" }, { label: "Today", href: "/anomalies" }, { label: `${symbol} · ${drift.name}` }]} />
 
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -116,18 +114,33 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
         <PrintTheme />
       </header>
 
+      {setup && (
+        <div className="flex flex-col gap-1">
+          <StatStrip className="flex flex-wrap [&>*]:flex-auto">
+            {facts.map(([label, value]) => value && <Stat key={label} label={label} value={value} />)}
+          </StatStrip>
+          {stale && <p className="text-sm text-overvalued">Quotes from {QUOTE_DATE.format(new Date(setup.fetched_at))}, not in the latest refresh</p>}
+        </div>
+      )}
+
       {input && signal ? (
-        <>
-          <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} signal={signal} why={why} />
-          {sharePanel}
-        </>
+        <SetupAnalyst ticker={symbol} setup={input.setup} quotes={input.quotes} estimatedRvRatio={setup?.rv_ratio ?? null} signal={signal} chart={chart} shares={sharePanel} />
       ) : (
         <>
-          {why}
-          <p className="text-sm text-muted-foreground first-letter:uppercase">
-            {setup ? (setup.note ?? "No usable option quotes for this setup.") : `${symbol} has no open drift setup right now.`}
-          </p>
-          {sharePanel}
+          <div className="grid gap-4 xl:grid-cols-[3fr_2fr] xl:items-start [&>:only-child]:xl:col-span-2">
+            <Panel>
+              <PanelHeader>
+                <PanelTitle>Options verdict</PanelTitle>
+              </PanelHeader>
+              <PanelBody>
+                <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground first-letter:uppercase">
+                  {setup ? (setup.note ?? "No usable option quotes for this setup.") : `${symbol} has no open drift setup right now.`}
+                </p>
+              </PanelBody>
+            </Panel>
+            {sharePanel}
+          </div>
+          {chart}
         </>
       )}
     </div>

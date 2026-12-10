@@ -48,13 +48,13 @@ export function TradePayoff({ legs, expiry, r, spot, rate, ivShift }: { legs: Le
         <PanelTitle>
           Profit and loss by stock price
           <Info title="Profit and loss by stock price" side="bottom">
-            Dollars per contract against the stock&rsquo;s price. The solid line holds to expiry. The teal line sells on the planned date at the Black-Scholes value with each leg&rsquo;s implied volatility held, moved by the IV slider above, after paying the exit half-spread. The shaded band is the model&rsquo;s 10th to 90th percentile for the stock on that date. Dashed lines mark spot, the break-even for the sell date, and the most the trade can make or lose at expiry.
+            Dollars per contract against the stock&rsquo;s price. Dashed vertical lines mark spot and the break-even for the sell date; dotted horizontal lines mark the most the trade can make or lose at expiry.
           </Info>
         </PanelTitle>
         <PanelMeta>per contract · sell {fmtDate(r.exitDate)}</PanelMeta>
       </PanelHeader>
       <PanelBody>
-        <ChartContainer config={CONFIG} className="aspect-auto h-80 w-full" role="img" aria-label={`Profit and loss per contract against stock price, at expiry and on ${fmtDate(r.exitDate)}. Maximum loss ${usd(-loss)}${gain === null ? ", gain unlimited" : `, maximum gain ${usd(gain)}`}.`}>
+        <ChartContainer config={CONFIG} className="aspect-auto h-72 w-full" role="img" aria-label={`Profit and loss per contract against stock price, at expiry and on ${fmtDate(r.exitDate)}. Maximum loss ${usd(-loss)}${gain === null ? ", gain unlimited" : `, maximum gain ${usd(gain)}`}.`}>
           <ComposedChart data={data} margin={{ left: 4, right: 12, top: 20, bottom: 12 }}>
             <CartesianGrid vertical={false} stroke="var(--color-grid)" />
             <ReferenceArea x1={r.exitPrice[0]} x2={r.exitPrice[2]} fill="var(--color-muted-foreground)" fillOpacity={0.14} />
@@ -101,10 +101,12 @@ export function TradePayoff({ legs, expiry, r, spot, rate, ivShift }: { legs: Le
           <span className="flex items-center gap-1.5">
             <span className="size-2 shrink-0 bg-muted-foreground/30" aria-hidden="true" />
             Expected exit range (p10 to p90)
+            <Info title="Expected exit range" side="top">The model&rsquo;s 10th to 90th percentile for the stock on the sell date.</Info>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-0.5 w-3 shrink-0" style={{ background: "var(--cat-3)" }} aria-hidden="true" />
             On the sell date{ivShift ? `, IV ${ivShift > 0 ? "+" : "−"}${Math.abs(ivShift)} pts` : ""}
+            <Info title="On the sell date" side="top">Black-Scholes value with each leg&rsquo;s implied volatility held, moved by the IV change in Assumptions, after paying the exit half-spread.</Info>
           </span>
         </p>
       </PanelBody>

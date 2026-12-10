@@ -81,9 +81,7 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
         <table className="w-full text-sm">
           <thead>
             <tr>
-              <th className={th}>Action</th>
-              <th className={th}>Qty</th>
-              <th className={th}>Contract</th>
+              <th className={th}>Order</th>
               <th className={th}>Limit</th>
               <th className={th}>Natural</th>
             </tr>
@@ -91,9 +89,10 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
           <tbody className="font-figure">
             {open.map((o, i) => (
               <tr key={o.contract} className="border-t border-border">
-                <td className="py-1 pr-3 font-sans">{o.action}</td>
-                <td className="py-1 pr-3">{o.qty}</td>
-                <td className="py-1 pr-3 whitespace-nowrap">{o.contract}</td>
+                <td className="py-1 pr-3">
+                  <span className="block font-sans text-xs text-muted-foreground">{o.action} · qty {o.qty}</span>
+                  <span className="whitespace-nowrap">{o.contract}</span>
+                </td>
                 <td className="py-1 pr-3">
                   <input
                     aria-label={`Limit price for ${o.contract}`}
@@ -107,7 +106,7 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
               </tr>
             ))}
             <tr className="border-t border-border">
-              <td className="py-1 pr-3 font-sans text-muted-foreground" colSpan={3}>Net at limits</td>
+              <td className="py-1 pr-3 font-sans text-muted-foreground" >Net at limits</td>
               <td className="py-1 pr-3 text-right" colSpan={2}>{net < 0 ? `${usd(-net)} credit` : `${usd(net)} debit`}</td>
             </tr>
           </tbody>
@@ -120,7 +119,7 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
           <span className="flex items-center gap-1">
             {LEGGING_WARNING}
             <Info title="Legging risk" side="top">
-              If your broker will not take a spread as one order, each leg is a separate order and can fill at a different time. Selling the short leg first leaves a naked short option until the long leg fills, which has far more risk than the spread, and a gap in the stock in between can turn a planned limit loss into a larger one. Buying the long leg first leaves only a defined loss if the second fill never comes.
+              If the broker will not take a spread as one order, legs fill separately. Selling the short leg first leaves a naked option, far riskier than the spread, and a gap can turn a limit loss into a larger one. Buying the long leg first leaves only a defined loss.
             </Info>
           </span>
         </p>
@@ -159,7 +158,7 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
   )
 }
 
-export function TradePlan({ ticker, setup, cand, r, ivShift, selKey, sizingClass, ticketClass }: { ticker: string; setup: Setup; cand: Candidate; r: Result; ivShift: number; selKey: string; sizingClass?: string; ticketClass?: string }) {
+export function TradePlan({ ticker, setup, cand, r, ivShift, selKey }: { ticker: string; setup: Setup; cand: Candidate; r: Result; ivShift: number; selKey: string }) {
   const raw = useSyncExternalStore(subscribe, read, () => "")
   const z = useMemo<Sizing>(() => {
     try {
@@ -174,7 +173,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey, sizingClass
 
   return (
     <>
-      <Panel className={sizingClass}>
+      <Panel>
         <PanelHeader>
           <PanelTitle>
             Position sizing
@@ -203,7 +202,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey, sizingClass
               </label>
             ))}
           </div>
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-4 xl:grid-cols-2 print:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-border pt-3 sm:grid-cols-4 print:grid-cols-4">
             <Stat label="By position limit" info="Contracts whose capital at risk fits inside the position limit." value={plan.byLimit} />
             <Stat label="By max-loss guide" info="Contracts whose worst case, plus commissions, fits inside the max-loss guide." value={plan.byLoss} />
             <Stat label="Contracts" info="The smaller of the two. Zero means even one contract breaks a rule." value={`${plan.contracts} · ${plan.binding}`} />
@@ -216,7 +215,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey, sizingClass
         </PanelBody>
       </Panel>
 
-      <Panel className={ticketClass}>
+      <Panel>
         <PanelHeader>
           <PanelTitle>
             Order ticket

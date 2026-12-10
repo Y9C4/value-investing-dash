@@ -79,11 +79,9 @@ export function SetupContextChart({
         <PanelTitle>
           Price around the report
           <Info title="Price around the report" side="bottom">
-            Closing prices from 30 sessions before the report; the shaded days are the reaction window (days &minus;1 to
-            +1). The green line applies the average drift of the {label} fifth&rsquo;s setups against the average reporting stock,
-            from today to day 60 at full size, to today&rsquo;s close. It is the move if the index is flat. The band is plus or
-            minus one standard deviation of this stock&rsquo;s own daily moves over the last {VOL_WINDOW} sessions,
-            scaled by the square root of the days ahead. It is not the historical spread of the drift.
+            Closes from {SESSIONS_BEFORE} sessions before the report; shaded days are the reaction window (&minus;1 to +1). The dashed line
+            applies the {label} fifth&rsquo;s average drift against the average reporting stock, from today to day 60 at full size, to
+            today&rsquo;s close: the move if the index is flat.
           </Info>
         </PanelTitle>
         <PanelMeta>
@@ -93,7 +91,7 @@ export function SetupContextChart({
       <PanelBody>
         <ChartContainer
           config={config}
-          className="aspect-auto h-64 w-full sm:h-72"
+          className="aspect-auto h-72 w-full"
           role="img"
           aria-label={`Closing prices from ${rows[0].date} to ${today.date}, with the report on ${reportDate}${end !== null ? ` and an expected path to day 60 near ${formatSharePrice(end)}` : ""}.`}
         >
@@ -159,6 +157,27 @@ export function SetupContextChart({
             <Line dataKey="proj" type="linear" stroke="var(--cat-3)" strokeWidth={2} strokeDasharray="5 4" dot={false} activeDot={false} isAnimationActive={false} />
           </ComposedChart>
         </ChartContainer>
+        <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <span className="h-0.5 w-3 shrink-0" style={{ background: "var(--series-1)" }} aria-hidden="true" />
+            Close
+          </span>
+          {end !== null && (
+            <>
+              <span className="flex items-center gap-1.5">
+                <span className="h-0.5 w-3 shrink-0" style={{ background: "var(--cat-3)" }} aria-hidden="true" />
+                Expected drift
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="size-2 shrink-0" style={{ background: "var(--cat-3)", opacity: 0.3 }} aria-hidden="true" />
+                ±1 sd band
+                <Info title="Band" side="top">
+                  One standard deviation of this stock&rsquo;s own daily moves over the last {VOL_WINDOW} sessions, scaled by the square root of the days ahead. It is not the historical spread of the drift.
+                </Info>
+              </span>
+            </>
+          )}
+        </p>
       </PanelBody>
     </Panel>
   )

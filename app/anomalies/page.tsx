@@ -87,18 +87,6 @@ const TILE_COLS: Record<number, string> = {
   5: "sm:grid-cols-3 xl:grid-cols-5 max-xl:[&>div:last-child]:col-span-2",
 }
 
-const LEGEND = [
-  ["Day x / 60", "Trading days since the report, out of the 60-day window in which the drift is measured."],
-  ["Buy by", "The first session after the data's as-of date. The model buys then, at the estimated fill."],
-  ["Sell on", "The planned exit date and days held: the holding period with the best return for its risk. No edge means no holding period earns after costs, or its drift alone, at the low end of its 95% range, does not cover them."],
-  ["Cost", `The estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread, per contract. A credit (cr) is money received.`],
-  ["Exp. return", `The model's average return on the money at risk by the sell date, after paying ${SPREAD} of the quoted bid-ask gap in and out. An average over modelled outcomes, not a forecast.`],
-  ["Drift needed", "The stock's return against the S&P 500 by the sell date at which the drift alone just covers the trade's round-trip costs, with what the study expects underneath."],
-  ["Chance", "The model's chance that the trade sells for more than it cost."],
-  ["Range", "The 10th to 90th percentile outcome: one in ten does worse than the first figure, one in ten better than the second."],
-  ["Spans next earnings", "The option outlives the next report (its date is estimated), so its implied volatility includes a jump premium the model does not price separately."],
-]
-
 const etDate = fmt({}, "en-CA")
 const asOfDate = fmt({ day: "numeric", month: "short", year: "numeric" })
 
@@ -129,19 +117,27 @@ function Segmented({ label, options }: { label: string; options: { text: string;
   )
 }
 
-function Th({ label, title, info, className, sort }: { label: string; title?: string; info: React.ReactNode; className?: string; sort?: { href: string; dir?: "asc" | "desc" } }) {
+type Head = { label: string; title?: string; info: React.ReactNode; sort?: { href: string; dir?: "asc" | "desc" } }
+
+/** A column heading; columns that stack two figures take one entry for each. */
+function Th({ items, className }: { items: Head[]; className?: string }) {
+  const sort = items.find((i) => i.sort)?.sort
   return (
-    <TableHead className={className} aria-sort={sort ? (sort.dir === "asc" ? "ascending" : sort.dir === "desc" ? "descending" : "none") : undefined}>
-      <span className={cn("inline-flex items-center gap-1", className?.includes("text-right") && "justify-end")}>
-        {sort ? (
-          <Link href={sort.href} scroll={false} className="hover:text-foreground">
-            {label}
-            <span aria-hidden="true">{sort.dir ? (sort.dir === "asc" ? " ↑" : " ↓") : ""}</span>
-          </Link>
-        ) : (
-          label
-        )}
-        <Info title={title ?? label} side="bottom">{info}</Info>
+    <TableHead className={cn("h-auto py-2 align-bottom", className)} aria-sort={sort ? (sort.dir === "asc" ? "ascending" : sort.dir === "desc" ? "descending" : "none") : undefined}>
+      <span className={cn("flex flex-col gap-1", className?.includes("text-right") && "items-end")}>
+        {items.map(({ label, title, info, sort }) => (
+          <span key={label} className="inline-flex items-center gap-1">
+            {sort ? (
+              <Link href={sort.href} scroll={false} className="hover:text-foreground">
+                {label}
+                <span aria-hidden="true">{sort.dir ? (sort.dir === "asc" ? " ↑" : " ↓") : ""}</span>
+              </Link>
+            ) : (
+              label
+            )}
+            <Info title={title ?? label} side="bottom">{info}</Info>
+          </span>
+        ))}
       </span>
     </TableHead>
   )
@@ -154,43 +150,38 @@ function StockCell({ s }: { s: TodaySetup["setup"] }) {
         {s.ticker}
       </Link>
       <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">D{s.decile}</span>
-    </TableCell>
-  )
-}
-
-function DayCell({ days }: { days: number }) {
-  return (
-    <TableCell>
-      <span className="font-figure">{days} / {WINDOW_DAYS}</span>
+      <div className="mt-1 font-figure text-xs">day {s.days_elapsed} / {WINDOW_DAYS}</div>
       <div
         role="progressbar"
         aria-label="Progress through the drift window"
         aria-valuemin={0}
         aria-valuemax={WINDOW_DAYS}
-        aria-valuenow={days}
+        aria-valuenow={s.days_elapsed}
         className="mt-1 h-1 w-16 rounded-full bg-border"
       >
-        <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${(days / WINDOW_DAYS) * 100}%` }} />
+        <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${(s.days_elapsed / WINDOW_DAYS) * 100}%` }} />
       </div>
     </TableCell>
   )
 }
 
-/** The trade's flags and the signal's warnings as chips, with their explanations behind one info trigger. */
+/** The trade's flags and the signal's warnings as chips, each with its explanation behind an info trigger. */
 function Notes({ flags, signal }: { flags: string[]; signal: Signal }) {
   const notes = [...flags.map((f) => ({ label: f, detail: FLAG_INFO[f] })), ...signal.warnings]
   if (!notes.length) return null
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-1">
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
       {notes.map((n) => (
-        <span key={n.label} className="rounded border border-border px-1 text-[10px] text-overvalued">{n.label}</span>
+        <span key={n.label} className="flex items-center gap-1">
+          <span className="rounded border border-border px-1 text-[10px] text-overvalued">{n.label}</span>
+          <Info title={n.label[0].toUpperCase() + n.label.slice(1)} side="bottom" className="relative z-10 text-overvalued">{n.detail}</Info>
+        </span>
       ))}
-      <Info title={notes.map((n) => n.label).join(" and ")} side="bottom" className="relative z-10 text-overvalued">
-        {notes.map((n) => `${n.label[0].toUpperCase()}${n.label.slice(1)}: ${n.detail}`).join(" ")}
-      </Info>
     </div>
   )
 }
+
+const CHIP = "flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground"
 
 export default async function DriftTradesPage({ searchParams }: { searchParams: Promise<Search> }) {
   const query = await searchParams
@@ -269,7 +260,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Qualifying setups",
-      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs. Out of those with a priced trade. Shares: the same test on a hedged share position, out of all open setups; no option quotes are needed, and setups not refreshed in the latest run do not count.",
+      info: "Best trade has a positive expected return after costs, and drift alone, at the 95% low end, covers round-trip costs; out of setups with a priced trade. Shares: the same test on a hedged share position, out of all open setups, without option quotes; setups not refreshed in the latest run do not count.",
       value: (
         <>
           {sum.edge} of {sum.tested}
@@ -281,7 +272,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Drift needed vs expected",
-      info: `The median, over setups with a priced trade, of the drift the best trade needs by its sell date for the drift alone to cover its costs, against the drift the study expects over the same days. The need is the stock's return against the S&P 500, what the hedged trade earns; the expectation is the study's drift against the average reporting stock. For a bearish setup a fall counts as positive.`,
+      info: `Median, over setups with a priced trade, of the drift the best trade needs by its sell date to cover costs, against the study's expectation for those days. Need: return against the S&P 500, what the hedged trade earns. Expected: drift against the average reporting stock. For bearish setups a fall counts as positive.`,
       value:
         sum.medianNeed === null || sum.medianHave === null ? (
           DASH
@@ -301,18 +292,27 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   ]
 
   return (
-    <div className="flex flex-col gap-6 px-6 py-6 lg:px-10">
+    <div className="flex flex-col gap-4 px-6 py-6 lg:px-10">
       <header className="flex flex-col gap-3">
-        <h2 className="font-heading text-2xl leading-snug">Today</h2>
-        <div className="flex max-w-3xl flex-col gap-1.5 text-sm text-muted-foreground">
-          <p>
-            After a company reports earnings, its stock tends to keep drifting in the direction of the surprise for weeks: post-earnings drift. D10 is the biggest earnings
-            beat and D1 the biggest miss. Each row is a stock still inside the 60-day window after its report, with the option trade that best expresses that view.
-          </p>
-          <p className="text-xs">
-            Whether the drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists. Treat every row as an illustration.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <h2 className="font-heading text-2xl leading-snug">Today</h2>
+          {quotedAt && (
+            <span className="flex items-center gap-1 font-figure text-xs text-muted-foreground">
+              {outdated ? `Demonstration data as of ${asOfDate.format(new Date(quotedAt))}` : `Quotes ${stamp(quotedAt)} · delayed`}
+              <Info title="Quote source" side="bottom">
+                Prices come from Yahoo Finance, delayed rather than streaming. A snapshot is taken after each daily data refresh, so
+                the figures can be hours old{outdated ? ", and this site is a demonstration whose data is not currently refreshed" : ""}.
+              </Info>
+            </span>
+          )}
         </div>
+        <p className="flex items-center gap-1 text-sm text-muted-foreground">
+          Open earnings-drift setups, each with the option trade that best expresses the signal.
+          <Info title="Post-earnings drift" side="bottom">
+            After a company reports earnings, its stock tends to keep drifting in the direction of the surprise for weeks. D10 is the biggest earnings beat and
+            D1 the biggest miss. Each row is a stock still inside the 60-day window after its report.
+          </Info>
+        </p>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Segmented
             label="Anomaly type"
@@ -338,16 +338,23 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
               { text: "Credit spread", href: link({ kind: "credit" }), active: kind === "credit" },
             ]}
           />
-          {quotedAt && (
-            <span className="flex items-center gap-1 font-figure text-xs text-muted-foreground">
-              {outdated ? `Demonstration data as of ${asOfDate.format(new Date(quotedAt))}` : `Quotes ${stamp(quotedAt)} · delayed`}
-              <Info title="Quote source" side="bottom">
-                Prices come from Yahoo Finance, delayed rather than streaming. A snapshot is taken after each daily data refresh, so
-                the figures can be hours old{outdated ? ", and this site is a demonstration whose data is not currently refreshed" : ""}.
-              </Info>
-            </span>
-          )}
-          <span className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={CHIP}>
+            Market-neutral
+            <Info title="Market-neutral" side="bottom">
+              S&amp;P 500 exposure is assumed hedged, so a rising market neither helps nor hurts and each return is what the drift pays after costs. The hedge
+              is sized at the position&rsquo;s delta times the stock&rsquo;s beta, bullish and bearish alike. Its own cost isn&rsquo;t modelled.
+            </Info>
+          </span>
+          <span className={CHIP}>
+            Large-company evidence: contested
+            <Info title="Large-company evidence" side="bottom">
+              Whether the drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists.
+              Treat every row as an illustration.
+            </Info>
+          </span>
+          <span className={CHIP}>
             Illustration, not advice
             <Info title="Illustration, not advice" side="bottom">
               Educational display of how the study&rsquo;s signal could be traded. Options can lose their whole price, and
@@ -355,18 +362,10 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             </Info>
           </span>
         </div>
-        <p className="flex max-w-3xl items-start gap-1 text-xs text-muted-foreground">
-          <span>
-            <span className="font-medium text-foreground">Market-neutral:</span> S&amp;P 500 exposure is assumed hedged, so a rising market neither helps nor hurts and each return is what the drift pays after costs.
-          </span>
-          <Info title="Market-neutral" side="bottom">
-            The hedge is sized at the position&rsquo;s delta times the stock&rsquo;s beta on the index, on both the bullish and the bearish side. The hedge&rsquo;s own cost isn&rsquo;t modelled.
-          </Info>
-        </p>
       </header>
 
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No setups of this kind are open right now. Check back after the next data refresh.</p>
+        <p className="text-sm text-muted-foreground">No setups of this kind are open; check after the next data refresh.</p>
       ) : (
         <>
           <dl className={cn("grid grid-cols-2 gap-px overflow-clip rounded-lg border border-border bg-border [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5", TILE_COLS[stats.length])}>
@@ -381,29 +380,16 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             ))}
           </dl>
 
-          {sum.tested > 0 && sum.edge === 0 && (
-            <section aria-labelledby="no-edge" className="flex max-w-3xl flex-col gap-1.5 rounded-lg border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
-              <h3 id="no-edge" className="flex items-center gap-1 font-medium text-foreground">
-                No qualifying setups today
-                <Info title="Qualification criteria" side="bottom">
-                  <span className="block">
-                    A setup qualifies when its best trade has a positive expected return after costs and the study&rsquo;s drift still covers the round-trip costs on its own at the low end of its 95% range.
-                    {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
-                  </span>
-                  <span className="mt-2 block">Plain shares are charged {formatPct(ROUND_TRIP, 2)} round trip, plus borrow on shorts.</span>
-                  <span className="mt-2 block">
-                    Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself (the sample is today&rsquo;s index members, which flatters the bullish side); the option costs are the second hurdle.
-                    The expected drift covers only the days left until the sell date. It is measured against the average reporting stock in the same quarter, as on the{" "}
-                    <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research page</Link>, because today&rsquo;s S&amp;P 500 members beat the index by about 0.7% per 60 sessions in this sample, a survivorship effect that would not repeat.
-                  </span>
-                </Info>
-              </h3>
-              <p>
+          {sum.edge === 0 && (
+            <section aria-labelledby="no-edge" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-muted px-4 py-2.5 text-sm">
+              <h3 id="no-edge" className="font-semibold">No qualifying setups today</h3>
+              <p className="text-muted-foreground">
+                {sum.tested > 0 ? "No priced option trade both earns after costs and covers them on drift alone (95% low end)" : "No open setup has a priced option trade"}
                 {sharePass.length === 0 ? (
-                  "Plain shares: none qualify either."
+                  "; plain shares: none qualify either."
                 ) : (
                   <>
-                    Qualifying with plain shares:{" "}
+                    ; qualifying with plain shares:{" "}
                     {sharePass.slice(0, SHARES_NAMED).map(({ ticker }, i) => (
                       <Fragment key={ticker}>
                         {i > 0 && ", "}
@@ -414,36 +400,67 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   </>
                 )}
               </p>
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1">
+                  Criteria
+                  <Info title="Qualification criteria" side="bottom">
+                    A setup qualifies when its best trade has a positive expected return after costs and the study&rsquo;s drift still covers the round-trip costs
+                    on its own at the low end of its 95% range.
+                    {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}{" "}
+                    Plain shares are charged {formatPct(ROUND_TRIP, 2)} round trip, plus borrow on shorts.
+                  </Info>
+                </span>
+                {sum.tested > 0 && (
+                  <span className="flex items-center gap-1">
+                    Sample
+                    <Info title="Benchmark and sample" side="bottom">
+                      Before costs, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero: the test of the anomaly itself; option costs
+                      are the second hurdle. The sample is today&rsquo;s index members, which flatters the bullish side.
+                    </Info>
+                  </span>
+                )}
+                {sum.tested > 0 && (
+                  <span className="flex items-center gap-1">
+                    Benchmark
+                    <Info title="Expected drift" side="bottom">
+                      Covers only the days left until the sell date, against the average reporting stock in the same quarter (see{" "}
+                      <Link href="/anomalies/research/earnings-drift" className="underline hover:text-foreground">Research</Link>), because today&rsquo;s S&amp;P 500
+                      members beat the index by about 0.7% per 60 sessions in this sample, a survivorship effect that would not repeat.
+                    </Info>
+                  </span>
+                )}
+              </span>
             </section>
           )}
-
-          <details className="text-sm">
-            <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">How to read the table</summary>
-            <dl className="mt-2 grid max-w-3xl gap-x-6 gap-y-1.5 text-xs text-muted-foreground sm:grid-cols-[max-content_1fr]">
-              {LEGEND.map(([term, text]) => (
-                <Fragment key={term}>
-                  <dt className="font-medium text-foreground">{term}</dt>
-                  <dd>{text}</dd>
-                </Fragment>
-              ))}
-            </dl>
-          </details>
 
           <Panel>
             <div className="overflow-x-auto">
               <Table className="[&_td]:px-2 [&_th]:px-2">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <Th label="Stock" info={`The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.`} />
-                    <Th label="Day" sort={sortLink("day")} info="Trading days since the report, out of the 60-day drift window." />
-                    <Th label="Buy by" info="The first session after the data's as-of date. The model prices the trade as bought then, at the estimated fill rather than the full ask." />
-                    <Th label="Sell on" info="The holding period with the best return per unit of risk: growth per session at the best position size for a moderately cautious investor, which penalises a rare large loss. The number is trading days held. It is never later than the session before the next report. No edge means no holding period earns after costs, or its drift alone, at the low end of its 95% range, does not cover them." />
-                    <Th label="Trade" info="The recommended trade for this setup: the best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. The second line is the expiry; the model keeps at least a week of life after the sell date, clear of the final-week decay. Chips flag a wide market, assignment risk, an expiry past the next report, or a price moving against the signal." />
-                    <Th label="Cost" className="text-right" info={`Net amount per share times 100, since one contract covers 100 shares, at the estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread against you. A debit is the cost; a credit (shown with cr) is money received.`} />
-                    <Th label="Exp. return" title="Expected return" className="text-right" sort={sortLink("ret")} info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility (the single-stock average), implied volatility unchanged, ${SPREAD} of the quoted bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift as measured, and the trade market-neutral on both sides. A model, not a forecast.`} />
-                    <Th label="Drift needed" className="text-right" sort={sortLink("gap")} info="The stock's abnormal return against the S&P 500 by the sell date at which the drift alone just covers the round-trip costs, against what the study expects over the same days. For a bearish setup a fall counts as positive." />
-                    <Th label="Chance" title="Chance of profit" className="text-right" sort={sortLink("pop")} info="The share of modelled outcomes in which the trade sells for more than it cost." />
-                    <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." />
+                    <Th
+                      items={[
+                        { label: "Stock", info: `The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.` },
+                        { label: "Day", sort: sortLink("day"), info: "Trading days since the report, out of the 60-day window in which the drift is measured." },
+                      ]}
+                    />
+                    <Th
+                      items={[
+                        { label: "Trade", info: "The best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, over nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of mid." },
+                        { label: "Expiry and flags", info: "A credit spread sells the nearer leg and buys a further one. The expiry keeps at least a week of life after the sell date, clear of final-week decay. Chips flag a wide market, assignment risk, an expiry past the next report, or a price moving against the signal." },
+                      ]}
+                    />
+                    <Th
+                      items={[
+                        { label: "Buy by", info: "The first session after the data\u2019s as-of date. The model prices the trade as bought then, at the estimated fill rather than the full ask." },
+                        { label: "Sell on", info: "The holding period (d = trading days) with the best return per unit of risk: growth per session at the best size for a moderately cautious investor, penalising rare large losses. Never past the session before the next report. No edge: no hold both earns after costs and covers them on drift alone (95% low end)." },
+                      ]}
+                    />
+                    <Th className="text-right" items={[{ label: "Cost", info: `Net amount per share times 100 (one contract), at the estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread against you. A debit is the cost; a credit (shown with cr) is money received.` }]} />
+                    <Th className="text-right" items={[{ label: "Exp. return", title: "Expected return", sort: sortLink("ret"), info: `Average return on capital at risk (debit, or width minus credit) if sold on the sell date. Assumes realised volatility ${formatPct(DEFAULTS.rvRatio, 0)} of the option's implied (single-stock average), unchanged IV, ${SPREAD} of the bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift, market-neutral. A model, not a forecast.` }]} />
+                    <Th className="text-right" items={[{ label: "Drift needed", sort: sortLink("gap"), info: "The stock's abnormal return against the S&P 500 by the sell date at which drift alone just covers round-trip costs, with the study's expectation for the same days underneath. For bearish setups a fall counts as positive." }]} />
+                    <Th className="text-right" items={[{ label: "Chance", title: "Chance of profit", sort: sortLink("pop"), info: "The share of modelled outcomes in which the trade sells for more than it cost." }]} />
+                    <Th className="text-right" items={[{ label: "Range", info: "The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." }]} />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -454,13 +471,17 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     return (
                       <TableRow key={`${s.ticker}-${s.report_date}`} className={cn("relative", !edge && "text-muted-foreground")}>
                         <StockCell s={s} />
-                        <DayCell days={s.days_elapsed} />
-                        <TableCell className="font-figure">{shortDate.format(dateOnly(s.entry_date))}</TableCell>
+                        <TableCell className="min-w-44 whitespace-normal">
+                          {legsLabel(best!.legs)}
+                          <div className="text-xs text-muted-foreground">exp {expiryDate.format(dateOnly(best!.expiry))}</div>
+                          <Notes flags={r.flags} signal={signal} />
+                        </TableCell>
                         <TableCell className="font-figure">
+                          <div>{shortDate.format(dateOnly(s.entry_date))}</div>
                           {edge ? (
-                            <>
+                            <div>
                               {shortDate.format(dateOnly(r.exitDate))} <span className="text-muted-foreground">· {r.h}d</span>
-                            </>
+                            </div>
                           ) : (
                             <span className="inline-flex items-center gap-1">
                               No edge
@@ -474,11 +495,6 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                               </Info>
                             </span>
                           )}
-                        </TableCell>
-                        <TableCell className="min-w-44 whitespace-normal">
-                          {legsLabel(best!.legs)}
-                          <div className="text-xs text-muted-foreground">exp {expiryDate.format(dateOnly(best!.expiry))}</div>
-                          <Notes flags={r.flags} signal={signal} />
                         </TableCell>
                         <TableCell className="text-right font-figure">
                           {r.entryCost < 0 ? `$${Math.round(-r.entryCost * 100).toLocaleString("en-US")} cr` : `$${Math.round(r.entryCost * 100).toLocaleString("en-US")}`}
@@ -504,7 +520,6 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     {untradable.map(({ setup: s, why }) => (
                       <TableRow key={`${s.ticker}-${s.report_date}`} className="relative text-muted-foreground">
                         <StockCell s={s} />
-                        <DayCell days={s.days_elapsed} />
                         <TableCell className="w-full whitespace-normal">{why}</TableCell>
                       </TableRow>
                     ))}
@@ -517,39 +532,35 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
       )}
 
       {study && (
-        <section aria-labelledby="drift-context" className="flex flex-col gap-3">
-          <h3 id="drift-context" className="font-heading text-xl leading-snug">Earnings drift context</h3>
-          <Panel>
-            <PanelHeader>
-              <PanelTitle>
-                Who is drifting now
-                <Info title="Who is drifting now" side="bottom">
-                  Lines show how the biggest beats and misses moved on average after reporting, against the average
-                  reporting stock; the shaded zone is the first reaction, the rest is the slow drift. Each dot is a stock that
-                  reported in the last 60 sessions, placed by days since its report and its return so far, also against the
-                  average reporting stock. Dots above their line are ahead of the average.
-                </Info>
-              </PanelTitle>
-            </PanelHeader>
-            <PanelBody>
-              <EventDriftChart
-                paths={fifthPaths(study.curve)}
-                band={["top", "bottom"]}
-                events={recent.map((r) => ({
-                  id: r.ticker,
-                  label: r.ticker,
-                  href: `/stocks/${encodeURIComponent(r.ticker)}`,
-                  day: r.days_elapsed,
-                  car: r.reaction + (r.drift_to_date ?? 0) - averageAt(r.days_elapsed),
-                  group: r.decile >= 9 ? "top" : "bottom",
-                  detail: `Surprise ${formatSignedPctFine(r.surprise, 2)} of price · ${r.decile >= 9 ? "top" : "bottom"} fifth`,
-                }))}
-                xLabel="Trading days since the report"
-                yLabel="return vs the average reporting stock"
-              />
-            </PanelBody>
-          </Panel>
-        </section>
+        <Panel>
+          <PanelHeader>
+            <PanelTitle>
+              Earnings drift: open setups against the average path
+              <Info title="Open setups against the average path" side="bottom">
+                Lines: average move of the biggest beats and misses after reporting, against the average reporting stock; the shaded zone is the first
+                reaction. Dots: stocks that reported in the last 60 sessions, by days since the report and return so far, same benchmark. Above its line means
+                ahead of the average.
+              </Info>
+            </PanelTitle>
+          </PanelHeader>
+          <PanelBody>
+            <EventDriftChart
+              paths={fifthPaths(study.curve)}
+              band={["top", "bottom"]}
+              events={recent.map((r) => ({
+                id: r.ticker,
+                label: r.ticker,
+                href: `/stocks/${encodeURIComponent(r.ticker)}`,
+                day: r.days_elapsed,
+                car: r.reaction + (r.drift_to_date ?? 0) - averageAt(r.days_elapsed),
+                group: r.decile >= 9 ? "top" : "bottom",
+                detail: `Surprise ${formatSignedPctFine(r.surprise, 2)} of price · ${r.decile >= 9 ? "top" : "bottom"} fifth`,
+              }))}
+              xLabel="Trading days since the report"
+              yLabel="return vs the average reporting stock"
+            />
+          </PanelBody>
+        </Panel>
       )}
     </div>
   )

@@ -39,7 +39,7 @@ export function ChainHeatmap({ quotes, spot, legs, expiry }: { quotes: Quote[]; 
         <PanelTitle>
           Liquidity by strike and expiry
           <Info title="Liquidity by strike and expiry" side="bottom">
-            Each cell is one contract within 15% of spot, shaded by open interest on a log scale and labelled with it. Hatched cells fail one of the engine&rsquo;s filters (a bid, open interest of at least 100, a bid-ask gap within 15% of mid) and are never traded. Hover for the quote and the implied volatility solved from the mid. The line marks spot and outlined cells are the selected trade&rsquo;s legs.
+            Contracts within 15% of spot, shaded (log scale) and labelled by open interest. Hatched cells fail a filter (a bid, open interest of at least 100, bid-ask within 15% of mid) and are never traded. Outlined cells are the selected legs; the line marks spot. Hover for the quote and mid-implied volatility.
           </Info>
         </PanelTitle>
         <div className="flex flex-wrap items-center gap-3">
@@ -51,10 +51,10 @@ export function ChainHeatmap({ quotes, spot, legs, expiry }: { quotes: Quote[]; 
         {strikes.length === 0 ? (
           <p className="text-sm text-muted-foreground">No {type === "C" ? "calls" : "puts"} within 15% of spot in this chain.</p>
         ) : (
-          <div className="grid min-w-max gap-0.5 text-[11px]" style={{ gridTemplateColumns: `4.5rem repeat(${expiries.length}, minmax(3.25rem, 1fr))` }}>
+          <div className="grid min-w-min gap-0.5 text-[11px]" style={{ gridTemplateColumns: `4rem repeat(${expiries.length}, minmax(2.5rem, 1fr))` }}>
             <span />
             {expiries.map((e) => (
-              <span key={e} className="text-center font-figure text-muted-foreground">{shortExpiry(e)}</span>
+              <span key={e} className="self-end text-center font-figure text-muted-foreground">{shortExpiry(e)}</span>
             ))}
             {strikes.map((k, i) => (
               <div key={k} className="contents">
