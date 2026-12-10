@@ -38,7 +38,7 @@ const TODAY_RULES = [
   ["Market-neutral on both sides", "Option returns follow option beta, so the equity premium is not the anomaly (Coval & Shumway 2001)."],
   ["Spread", `${formatPct(DEFAULTS.spreadFraction, 0)} of the quoted bid-ask gap is paid each way, what a marketable retail order pays (Muravyev & Pearson 2020).`],
   ["Drift", `The study's drift is kept at ${formatPct(DRIFT_RETENTION, 0)}: McLean & Pontiff (2016) find anomalies fall about 26% out of sample and attribute that to selection on in-sample results. The sample is already after publication, so their larger post-publication decline is not applied again.`],
-  ["Edge bar", "Expected return after costs is positive, and still positive with the drift at the low end of its 95% range."],
+  ["Edge bar", "Expected return after costs is positive, and the drift on its own, at the low end of its 95% range, still covers the round-trip costs."],
   ["Volatility", `Realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility, the single-stock average (Driessen, Maenhout & Vilkov 2013).`],
 ] as const
 

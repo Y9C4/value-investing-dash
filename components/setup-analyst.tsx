@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { daysLabel, FLAG_INFO, legsLabel } from "@/lib/drift-setups"
 import type { Signal } from "@/lib/drift-signal"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { breakEvenDrift, cautiousReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, SPREAD_FRACTION, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { breakEvenDrift, cautiousDriftReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, SPREAD_FRACTION, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -190,7 +190,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
   const chosenResult = chosenCand?.curve.find((r) => r.h === picked?.h)
   // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
   const rec = useMemo(() => pickRecommended(list), [list])
-  const cautious = useMemo(() => (rec ? cautiousReturn(setup, rec, assumptions) : null), [rec, setup, assumptions])
+  const cautious = useMemo(() => (rec ? cautiousDriftReturn(setup, rec, assumptions) : null), [rec, setup, assumptions])
   const contradicted = signal.status === "contradicted"
   const edge = rec !== null && !contradicted && hasEdge(rec.best.expectedReturn, cautious)
   const breakEven = useMemo(() => (rec && !edge ? breakEvenDrift(setup, rec, assumptions) : null), [rec, edge, setup, assumptions])
@@ -302,7 +302,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
               <PanelTitle>
                 Every strategy at its best hold
                 <Info title="Every strategy at its best hold" side="bottom">
-                  Each structure, expiry and strike choice at the holding period with the best return per unit of risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best return per unit of risk among liquid trades with no assignment risk, if it still earns above zero with the drift at the cautious end of its 95% interval.
+                  Each structure, expiry and strike choice at the holding period with the best return per unit of risk. Click a header to sort and a row to inspect it. The shaded row is the recommended trade: the best return per unit of risk among liquid trades with no assignment risk, if it earns above zero after costs and its drift alone, at the low end of its 95% range, still covers the round-trip costs.
                 </Info>
               </PanelTitle>
               <PanelMeta>{Math.min(rows.length, showAll ? rows.length : TOP)} of {rows.length} trades · per contract</PanelMeta>
@@ -589,8 +589,8 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                 ? <>is expected to lose {formatPct(-rec.best.expectedReturn, 1)} of capital at risk after costs.</>
                 : cautious === null
                   ? <>has no confidence interval on its drift yet.</>
-                  : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but {formatPct(cautious, 1)} with the drift at the cautious end of its 95% interval.</>}{" "}
-              {breakEven !== null && `To break even by ${fmtDate(rec.best.exitDate)} the stock must drift ${formatSignedPct(breakEven, 1)}; the study expects ${formatSignedPct(studyDrift, 1)}${studySe === null ? "" : ` (95% range ${formatSignedPct(studyDrift - 1.96 * studySe, 1)} to ${formatSignedPct(studyDrift + 1.96 * studySe, 1)})`}. `}
+                  : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but the drift alone, at the cautious end of its 95% range, earns {formatPct(cautious, 1)} after costs.</>}{" "}
+              {breakEven !== null && `To cover its costs by ${fmtDate(rec.best.exitDate)} the drift alone must be ${formatSignedPct(breakEven, 1)}; the study expects ${formatSignedPct(studyDrift, 1)}${studySe === null ? "" : ` (95% range ${formatSignedPct(studyDrift - 1.96 * studySe, 1)} to ${formatSignedPct(studyDrift + 1.96 * studySe, 1)})`}. `}
               It is shown below so you can see why.</p>}
             {rec && edge && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">

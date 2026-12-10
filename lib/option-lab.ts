@@ -506,24 +506,26 @@ export function pickRecommended<C extends { best: { liquidity: number; flags: st
   return ranked.find(eligible) ?? null
 }
 
-/** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
-export function cautiousReturn(setup: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, assumptions: Partial<Assumptions> = {}): number | null {
+/** What the drift alone earns after costs, per dollar at risk, with the drift at the cautious end of its 95% interval; null without a standard error. */
+export function cautiousDriftReturn(setup: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, assumptions: Partial<Assumptions> = {}): number | null {
   const day = setup.daysElapsed + c.best.h
   const se = setup.driftSe?.[day]
   if (se == null) return null
   const curve = [...setup.curve]
   curve[day] -= (setup.side === "bull" ? 1 : -1) * Z_CAUTIOUS * se
-  return evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions).expectedReturn
+  const r = evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions)
+  return (r.parts.drift + r.parts.costs) / r.capitalAtRisk
 }
 
-/** The abnormal return to the exit at which expected return after costs is zero; null past ±50%. */
+/** The abnormal return to the exit whose own contribution just covers the round-trip costs; null past ±50%. */
 export function breakEvenDrift(setup: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, assumptions: Partial<Assumptions> = {}): number | null {
   const from = setup.curve[setup.daysElapsed]
   const day = setup.daysElapsed + c.best.h
   const f = (drift: number) => {
     const curve = [...setup.curve]
     curve[day] = from + drift
-    return evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions).expectedReturn
+    const { parts } = evaluate({ ...setup, curve }, c.legs, c.expiry, c.best.h, assumptions)
+    return parts.drift + parts.costs
   }
   let lo = -0.5
   let hi = 0.5
@@ -538,8 +540,8 @@ export function breakEvenDrift(setup: Setup, c: { legs: Leg[]; expiry: string; b
   return (lo + hi) / 2
 }
 
-/** A trade has an edge only if it still earns after costs with the drift at the cautious end. */
-export const hasEdge = (expectedReturn: number, cautious: number | null) => expectedReturn > 0 && cautious !== null && cautious > 0
+/** An edge needs a positive expected return after costs and a drift that, at the cautious end of its range, still covers them. */
+export const hasEdge = (expectedReturn: number, cautiousDrift: number | null) => expectedReturn > 0 && cautiousDrift !== null && cautiousDrift > 0
 
 const pct = (x: number) => `${(x * 100).toFixed(1)}%`
 
@@ -551,10 +553,10 @@ function recommend(ranked: Candidate[], setup: Setup, A: Assumptions): { recomme
   if (!(recommended.best.expectedReturn > 0)) {
     return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to lose ${(-recommended.best.expectedReturn * 100).toFixed(1)}% of capital at risk after costs` }
   }
-  const cautious = cautiousReturn(setup, recommended, A)
+  const cautious = cautiousDriftReturn(setup, recommended, A)
   if (cautious === null) return { recommended: null, reason: `No edge yet: the drift has no confidence interval for the best tradable trade (${name(recommended)})` }
   if (!hasEdge(recommended.best.expectedReturn, cautious)) {
-    return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but ${pct(cautious)} with the drift at the cautious end of its 95% interval` }
+    return { recommended: null, reason: `No edge: the best tradable trade (${name(recommended)}) is expected to make ${pct(recommended.best.expectedReturn)} of capital at risk, but the drift alone, at the cautious end of its 95% range, earns ${pct(cautious)} after costs` }
   }
   recommended.recommended = true
   const score = (c: Candidate) => sharpeEquivalent(c.best.score).toFixed(2)

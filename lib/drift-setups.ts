@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { pooledPath } from "./drift-paths.ts"
-import { breakEvenDrift, bsPrice, cautiousReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { breakEvenDrift, bsPrice, cautiousDriftReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -98,9 +98,9 @@ export type Choice = {
   expiry: string
   legs: Leg[]
   best: Pick<Result, "h" | "exitDate" | "entryCost" | "expectedReturn" | "score" | "probProfit" | "p10" | "p90" | "flags" | "liquidity">
-  /** Expected return with the drift at the cautious end of its 95% interval; null without a standard error. */
-  cautiousReturn: number | null
-  /** The abnormal return to the exit at which expected return is zero; null outside ±50%. */
+  /** What the drift alone earns after costs, per dollar at risk, at the cautious end of its 95% interval; null without a standard error. */
+  cautiousDriftReturn: number | null
+  /** The abnormal return to the exit at which the drift alone just covers the costs; null outside ±50%. */
   breakEven: number | null
   /** The study's drift over that span (after the cut) and its raw standard error if known. */
   studyDrift: number
@@ -131,7 +131,7 @@ export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Rec
       return [kind, {
         structure: pick.structure, expiry: pick.expiry, legs: pick.legs,
         best: { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity },
-        cautiousReturn: cautiousReturn(setup, pick, assumptions),
+        cautiousDriftReturn: cautiousDriftReturn(setup, pick, assumptions),
         breakEven: breakEvenDrift(setup, pick, assumptions),
         studyDrift: setup.curve[day] - setup.curve[setup.daysElapsed],
         driftSe: setup.driftSe?.[day] ?? null,

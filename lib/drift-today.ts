@@ -18,7 +18,7 @@ export const sided = (side: Side, x: number) => (side === "bull" ? x : -x)
 
 // A stale setup keeps its old quotes but is not a current recommendation.
 export const rowKind = ({ signal, best, stale }: { signal: Signal; best?: Choice; stale: boolean }): RowKind =>
-  signal.status === "contradicted" ? "contradicted" : best && !stale ? (hasEdge(best.best.expectedReturn, best.cautiousReturn) ? "edge" : "noedge") : "none"
+  signal.status === "contradicted" ? "contradicted" : best && !stale ? (hasEdge(best.best.expectedReturn, best.cautiousDriftReturn) ? "edge" : "noedge") : "none"
 
 /** Drift needed vs expected by the sell date, in the trade's direction. */
 export function driftGap(side: Side, best: Choice): { need: number; have: number; se: number | null } | null {

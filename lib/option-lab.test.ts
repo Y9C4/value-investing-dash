@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { ANNUALISE, DEFAULTS, EARNINGS_FLAG, RV_RATIO_MAX, RV_RATIO_MIN, SPREAD_FRACTION, addSessions, breakEvenDrift, bsPrice, cautiousReturn, clampRvRatio, evaluate, growthPerSession, hasEdge, holdCurve, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
+import { ANNUALISE, DEFAULTS, EARNINGS_FLAG, RV_RATIO_MAX, RV_RATIO_MIN, SPREAD_FRACTION, addSessions, breakEvenDrift, bsPrice, cautiousDriftReturn, clampRvRatio, evaluate, growthPerSession, hasEdge, holdCurve, kindOf, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
 import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
 
 const SPOT = 100
@@ -335,10 +335,13 @@ test("a negative IV shift hurts a bought option and shows up as vega", () => {
   assert.ok(crush.net < base.net && crush.greekParts.vega < 0 && base.greekParts.vega === 0)
 })
 
+const drifting = (side: "bull" | "bear", se: number) =>
+  setup({ side, curve: flat.map((_, d) => (side === "bull" ? 0.002 : -0.002) * d), driftSe: flat.map(() => se) })
+
 test("recommended is the best liquid candidate without assignment risk, with a reason", () => {
   const expiry = "2027-03-19"
   const quotes = fullChain(expiry)
-  const { candidates, recommended, reason } = search(setup({ driftSe: flat }), quotes)
+  const { candidates, recommended, reason } = search(drifting("bull", 0.001), quotes)
   const eligible = candidates.filter((c) => c.best.liquidity >= 40 && !c.best.flags.includes("assignment risk"))
   assert.ok(eligible.length > 0 && recommended === eligible[0])
   assert.deepEqual(candidates.filter((c) => c.recommended), [recommended])
@@ -388,28 +391,53 @@ test("a chain where every short put is in the money recommends nothing", () => {
   assert.equal(reason, NONE)
 })
 
-test("hasEdge needs a positive expected return and a positive cautious return", () => {
+test("hasEdge needs a positive expected return and a positive cautious drift return", () => {
   assert.deepEqual([hasEdge(0.05, 0.01), hasEdge(0.05, 0), hasEdge(0.05, null), hasEdge(0, 0.01)], [true, false, false, false])
 })
 
-const drifting = (side: "bull" | "bear", se: number) =>
-  setup({ side, curve: flat.map((_, d) => (side === "bull" ? 0.002 : -0.002) * d), driftSe: flat.map(() => se) })
+const driftOwn = (r: ReturnType<typeof evaluate>) => (r.parts.drift + r.parts.costs) / r.capitalAtRisk
 
-test("the cautious return moves the drift to the exit 1.96 standard errors toward zero, for either side", () => {
+test("the cautious drift return is what the drift alone earns after costs with the drift moved 1.96 standard errors toward zero, for either side", () => {
   const expiry = "2027-03-19"
   const call = { legs: [leg("C", 100, 1, expiry)], expiry, best: { h: 20 } }
   const put = { legs: [leg("P", 100, 1, expiry)], expiry, best: { h: 20 } }
   for (const [side, c] of [["bull", call], ["bear", put]] as const) {
     const s = drifting(side, 0.01)
     const shifted = evaluate({ ...s, curve: s.curve.map((v, d) => (d === 21 ? v - (side === "bull" ? 1 : -1) * 1.959963984540054 * 0.01 : v)) }, c.legs, expiry, 20)
-    assert.equal(cautiousReturn(s, c), shifted.expectedReturn)
-    assert.ok(cautiousReturn(s, c)! < evaluate(s, c.legs, expiry, 20).expectedReturn)
-    assert.equal(cautiousReturn(drifting(side, 0), c), evaluate(s, c.legs, expiry, 20).expectedReturn)
+    assert.equal(cautiousDriftReturn(s, c), driftOwn(shifted))
+    assert.ok(cautiousDriftReturn(s, c)! < driftOwn(evaluate(s, c.legs, expiry, 20)))
+    assert.equal(cautiousDriftReturn(drifting(side, 0), c), driftOwn(evaluate(s, c.legs, expiry, 20)))
   }
-  assert.equal(cautiousReturn(setup(), call), null)
+  assert.equal(cautiousDriftReturn(setup(), call), null)
 })
 
-test("a trade with a positive expected return is not recommended when its cautious return is not", () => {
+const skewedCalls = (expiry: string) => [100, 105, 110, 115, 120].map((k) => quote(expiry, "C", k, {}, k <= 105 ? 0.36 : 0.325))
+// The stock's vol comes from the short leg's 0.36 while the wing is priced at 0.325, so the model sees the wing as cheap.
+const skewCase = (slope: number) => {
+  const s = setup({ side: "bear", curve: flat.map((_, d) => slope * d), driftSe: flat.map(() => 0.002) })
+  const opts = { hedgeMarket: true }
+  const found = search(s, skewedCalls("2027-03-19"), opts)
+  const top = pickRecommended(found.candidates.filter((c) => c.structure === "bear call spread"))!
+  return { found, top, cautious: cautiousDriftReturn(s, top, opts) }
+}
+
+test("a bear call spread that earns from its wing's lower IV, not from the drift, has no edge at zero drift", () => {
+  const { found, top, cautious } = skewCase(0)
+  assert.deepEqual(top.legs.map((l) => l.iv), [0.36, 0.325])
+  assert.ok(top.best.expectedReturn > 0)
+  assert.ok(cautious !== null && cautious < 0)
+  assert.equal(hasEdge(top.best.expectedReturn, cautious), false)
+  assert.equal(found.recommended, null)
+  assert.match(found.reason, /^No edge: .+ of capital at risk, but the drift alone, at the cautious end of its 95% range, earns -\d+\.\d% after costs$/)
+})
+
+test("the same chain with a bearish drift large enough to pay for the costs has an edge", () => {
+  const { found, top, cautious } = skewCase(-0.004)
+  assert.ok(cautious !== null && cautious > 0 && hasEdge(top.best.expectedReturn, cautious))
+  assert.ok(found.recommended !== null)
+})
+
+test("a trade with a positive expected return is not recommended when its cautious drift return is not", () => {
   const quotes = fullChain("2027-03-19")
   const sure = search(drifting("bull", 0.001), quotes, { erp: 0 })
   assert.ok(sure.recommended !== null && sure.recommended.best.expectedReturn > 0)
@@ -417,7 +445,7 @@ test("a trade with a positive expected return is not recommended when its cautio
   const noisy = search(drifting("bull", 0.1), quotes, { erp: 0 })
   const pick = pickRecommended(noisy.candidates)!
   assert.ok(pick.best.expectedReturn > 0 && noisy.recommended === null && noisy.candidates.every((c) => !c.recommended))
-  assert.match(noisy.reason, /^No edge: the best tradable trade \(.+\) is expected to make \d+\.\d% of capital at risk, but -\d+\.\d% with the drift at the cautious end of its 95% interval$/)
+  assert.match(noisy.reason, /^No edge: the best tradable trade \(.+\) is expected to make \d+\.\d% of capital at risk, but the drift alone, at the cautious end of its 95% range, earns -\d+\.\d% after costs$/)
 
   const unknown = search(setup({ curve: drifting("bull", 0).curve }), quotes, { erp: 0 })
   assert.equal(unknown.recommended, null)
@@ -546,10 +574,11 @@ const driftCase =(side: "bull" | "bear") => {
 const atDrift = (s: Setup, c: { legs: Leg[]; expiry: string; best: { h: number } }, drift: number, opts: object) => {
   const curve = [...s.curve]
   curve[s.daysElapsed + c.best.h] = s.curve[s.daysElapsed] + drift
-  return evaluate({ ...s, curve }, c.legs, c.expiry, c.best.h, opts).expectedReturn
+  const { parts } = evaluate({ ...s, curve }, c.legs, c.expiry, c.best.h, opts)
+  return parts.drift + parts.costs
 }
 
-test("the break-even drift is where the expected return crosses zero, rising for bull and falling for bear structures", () => {
+test("the break-even drift is where the drift's own contribution just covers the costs, in the trade's direction", () => {
   for (const side of ["bull", "bear"] as const) {
     const { s, opts, found } = driftCase(side)
     let solved = 0
@@ -557,21 +586,19 @@ test("the break-even drift is where the expected return crosses zero, rising for
       const be = breakEvenDrift(s, c, opts)
       if (be === null) continue
       solved++
-      assert.ok(Math.abs(atDrift(s, c, be, opts)) < 1e-6, `${side} ${c.structure}`)
+      assert.ok(Math.abs(atDrift(s, c, be, opts)) < 1e-9, `${side} ${c.structure}`)
       const [below, above] = [atDrift(s, c, be - 0.01, opts), atDrift(s, c, be + 0.01, opts)]
       assert.ok(side === "bull" ? below < 0 && above > 0 : below > 0 && above < 0, `${side} ${c.structure}`)
+      if (kindOf(c.structure) !== "credit") assert.ok(side === "bull" ? be > 0 : be < 0, `${side} ${c.structure} ${be}`)
     }
     assert.ok(solved >= found.length / 2, `${side}: ${solved} of ${found.length}`)
   }
-  const { s, opts, found } = driftCase("bear")
-  assert.ok(breakEvenDrift(s, found.find((c) => c.structure === "put")!, opts)! < 0)
 })
 
-test("the break-even drift is null when no drift within 50% reaches zero, or the return is not a number", () => {
+test("the break-even drift is null when no drift within 50% covers the costs, or the return is not a number", () => {
   const expiry = "2027-03-19"
   const cand = (l: Leg) => ({ legs: [l], expiry, best: { h: 10 } })
-  const overpriced = { ...leg("C", 200, 1, expiry), bid: 5, ask: 6 }
-  const free = { ...leg("C", 50, 1, expiry), bid: 0.01, ask: 0.02 }
-  for (const l of [overpriced, free]) assert.equal(breakEvenDrift(setup(), cand(l), { hedgeMarket: true }), null)
+  const wide = { ...leg("C", 200, 1, expiry), bid: 1, ask: 40 }
+  assert.equal(breakEvenDrift(setup(), cand(wide), { hedgeMarket: true }), null)
   assert.equal(breakEvenDrift(setup({ beta: null }), cand(leg("C", 100, 1, expiry))), null)
 })

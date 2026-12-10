@@ -90,10 +90,10 @@ const TILE_COLS: Record<number, string> = {
 const LEGEND = [
   ["Day x / 60", "Trading days since the report, out of the 60-day window in which the drift is measured."],
   ["Buy by", "The first session after the data's as-of date. The model buys then, at the estimated fill."],
-  ["Sell on", "The planned exit date and days held: the holding period with the best return for its risk. No edge means no holding period earns after costs."],
+  ["Sell on", "The planned exit date and days held: the holding period with the best return for its risk. No edge means no holding period earns after costs, or its drift alone, at the low end of its 95% range, does not cover them."],
   ["Cost", `The estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread, per contract. A credit (cr) is money received.`],
   ["Exp. return", `The model's average return on the money at risk by the sell date, after paying ${SPREAD} of the quoted bid-ask gap in and out, with the study's drift cut to ${KEPT}. An average over modelled outcomes, not a forecast.`],
-  ["Drift needed", "The stock's return against the S&P 500 by the sell date at which the trade just breaks even after costs, with what the study expects underneath."],
+  ["Drift needed", "The stock's return against the S&P 500 by the sell date at which the drift alone just covers the trade's round-trip costs, with what the study expects underneath."],
   ["Chance", "The model's chance that the trade sells for more than it cost."],
   ["Range", "The 10th to 90th percentile outcome: one in ten does worse than the first figure, one in ten better than the second."],
   ["Contradicted", "Price has moved against the signal by more than one standard deviation of the stock's normal movement since the report, so no trade is recommended. A warning tag starts at half a deviation. These thresholds are our judgement, not published rules."],
@@ -264,7 +264,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Clear the bar",
-      info: "Setups whose best trade has an average return above zero after the bid-ask cost, even with the drift at the cautious end of its 95% interval, and whose price has not moved against the signal. Out of those with a priced trade and a signal still standing.",
+      info: "Setups whose best trade has a positive expected return after costs, and whose drift on its own, at the low end of its 95% range, still covers the round-trip costs, and whose price has not moved against the signal. Out of those with a priced trade and a signal still standing.",
       value: `${sum.edge} of ${sum.tested}`,
     },
     ...(sum.contradicted
@@ -276,7 +276,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
       : []),
     {
       label: "Drift needed vs expected",
-      info: `The median, over setups with a priced trade, of the drift the best trade needs by its sell date to break even after costs, against the drift the study expects over the same days (the study's figure cut to ${KEPT}). Both are against the S&P 500; for a bearish setup a fall counts as positive.`,
+      info: `The median, over setups with a priced trade, of the drift the best trade needs by its sell date for the drift alone to cover its costs, against the drift the study expects over the same days (the study's figure cut to ${KEPT}). Both are against the S&P 500; for a bearish setup a fall counts as positive.`,
       value:
         sum.medianNeed === null || sum.medianHave === null ? (
           DASH
@@ -380,8 +380,8 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             <section aria-labelledby="no-edge" className="flex max-w-3xl flex-col gap-1.5 rounded-lg border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
               <h3 id="no-edge" className="font-medium text-foreground">No setup clears the bar today</h3>
               <p>
-                The bar is that a setup&rsquo;s best trade still earns after costs with the study&rsquo;s drift cut to {KEPT} and at the low end of its 95% range.
-                {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift by its sell date against ${formatSignedPct(sum.medianHave, 1)} expected.`}
+                The bar is that a setup&rsquo;s best trade has a positive expected return after costs, and that the study&rsquo;s drift, cut to {KEPT}, still covers the round-trip costs on its own at the low end of its 95% range.
+                {sum.medianNeed !== null && sum.medianHave !== null && ` The typical trade needs ${formatSignedPct(sum.medianNeed, 1)} of drift to cover its costs against ${formatSignedPct(sum.medianHave, 1)} expected.`}
               </p>
               <p>
                 Before any trading cost, {sum.sure} of {sum.tested} setups have a drift whose 95% low end is above zero, which is the test of the anomaly itself; the option costs are the second hurdle.
@@ -411,11 +411,11 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     <Th label="Stock" info={`The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.`} />
                     <Th label="Day" sort={sortLink("day")} info="Trading days since the report, out of the 60-day drift window." />
                     <Th label="Buy by" info="The first session after the data's as-of date. The model prices the trade as bought then, at the estimated fill rather than the full ask." />
-                    <Th label="Sell on" info="The holding period with the best return per unit of risk: growth per session at the best position size for a moderately cautious investor, which penalises a rare large loss. The number is trading days held. It is never later than the session before the next report. No edge means no holding period earns after costs, even with the drift at the cautious end." />
+                    <Th label="Sell on" info="The holding period with the best return per unit of risk: growth per session at the best position size for a moderately cautious investor, which penalises a rare large loss. The number is trading days held. It is never later than the session before the next report. No edge means no holding period earns after costs, or its drift alone, at the low end of its 95% range, does not cover them." />
                     <Th label="Trade" info="The recommended trade for this setup: the best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, from nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of the mid price. A credit spread sells the nearer leg and buys a further one. The second line is the expiry; the model keeps at least a week of life after the sell date, clear of the final-week decay. Chips flag a wide market, assignment risk, an expiry past the next report, or a price moving against the signal." />
                     <Th label="Cost" className="text-right" info={`Net amount per share times 100, since one contract covers 100 shares, at the estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread against you. A debit is the cost; a credit (shown with cr) is money received.`} />
                     <Th label="Exp. return" title="Expected return" className="text-right" sort={sortLink("ret")} info={`Average return on capital at risk (the debit, or for a credit spread the strike width minus the credit) if sold on the sell-on date. The model assumes realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility (the single-stock average), implied volatility unchanged, ${SPREAD} of the quoted bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift cut to ${KEPT}, and the trade market-neutral on both sides. A model, not a forecast.`} />
-                    <Th label="Drift needed" className="text-right" sort={sortLink("gap")} info="The stock's abnormal return against the S&P 500 by the sell date at which the trade's expected return after costs is zero, against what the study expects over the same days. For a bearish setup a fall counts as positive." />
+                    <Th label="Drift needed" className="text-right" sort={sortLink("gap")} info="The stock's abnormal return against the S&P 500 by the sell date at which the drift alone just covers the round-trip costs, against what the study expects over the same days. For a bearish setup a fall counts as positive." />
                     <Th label="Chance" title="Chance of profit" className="text-right" sort={sortLink("pop")} info="The share of modelled outcomes in which the trade sells for more than it cost." />
                     <Th label="Range" className="text-right" info="The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." />
                   </TableRow>
@@ -440,11 +440,11 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                               No edge
                               <Info title="No edge" side="bottom" className="relative z-10">
                                 {r.expectedReturn > 0
-                                  ? best!.cautiousReturn === null
+                                  ? best!.cautiousDriftReturn === null
                                     ? "The drift has no confidence interval for this setup yet, so its trade is not recommended."
-                                    : `The best trade is expected to make ${formatSignedPct(r.expectedReturn, 1)} after costs, but ${formatSignedPct(best!.cautiousReturn, 1)} with the drift at the cautious end of its 95% interval.`
+                                    : `The best trade is expected to make ${formatSignedPct(r.expectedReturn, 1)} after costs, but the drift alone, at the cautious end of its 95% range, earns ${formatSignedPct(best!.cautiousDriftReturn, 1)} after costs.`
                                   : "The least-bad structure is still shown, but every combination of expiry, strikes and holding period is expected to lose after costs."}
-                                {gap && ` To break even it needs ${formatSignedPct(gap.need, 1)} of drift by the sell date; the study expects ${formatSignedPct(gap.have, 1)}.`}
+                                {gap && ` To cover its costs the drift must be ${formatSignedPct(gap.need, 1)} by the sell date; the study expects ${formatSignedPct(gap.have, 1)}.`}
                               </Info>
                             </span>
                           )}

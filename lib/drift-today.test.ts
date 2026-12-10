@@ -11,7 +11,7 @@ const bad: Signal = { status: "contradicted", z: 1.5, warnings: [], reason: "aga
 const choice = (over: Partial<Choice> = {}, ret = -0.1, cautious: number | null = -0.2): Choice => ({
   structure: "call", expiry: "2027-03-19", legs: [],
   best: { h: 10, exitDate: "2027-01-05", entryCost: 3, expectedReturn: ret, score: 0, probProfit: 0.4, p10: -1, p90: 1, flags: [], liquidity: 80 },
-  cautiousReturn: cautious, breakEven: 0.03, studyDrift: 0.005, driftSe: 0.004, ...over,
+  cautiousDriftReturn: cautious, breakEven: 0.03, studyDrift: 0.005, driftSe: 0.004, ...over,
 })
 
 test("a contradicted signal wins over any trade, stale or not", () => {
@@ -19,7 +19,7 @@ test("a contradicted signal wins over any trade, stale or not", () => {
   assert.equal(rowKind({ signal: bad, best: undefined, stale: true }), "contradicted")
 })
 
-test("a fresh trade has an edge only when its return and cautious return are both positive", () => {
+test("a fresh trade has an edge only when its return and cautious drift return are both positive", () => {
   const kind = (ret: number, cautious: number | null) => rowKind({ signal: ok, best: choice({}, ret, cautious), stale: false })
   assert.equal(kind(0.05, 0.01), "edge")
   assert.deepEqual([kind(0.05, -0.01), kind(0.05, null), kind(-0.05, 0.01)], ["noedge", "noedge", "noedge"])

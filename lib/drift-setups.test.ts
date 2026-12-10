@@ -100,15 +100,15 @@ test("the latest run is the newest fetched_at, null without setups", () => {
   assert.equal(latestRun([]), null)
 })
 
-test("the row's drift standard errors reach the engine and each choice carries its cautious return", () => {
+test("the row's drift standard errors reach the engine and each choice carries its cautious drift return", () => {
   assert.equal(toEngine(row, curve)!.setup.driftSe, undefined)
   const driftSe = Array.from({ length: 61 }, (_, d) => (d > 20 ? 0.001 : null))
   assert.deepEqual(toEngine({ ...row, drift_se: driftSe }, curve)!.setup.driftSe, driftSe)
   const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
   const choice = chooseTrades({ ...row, days_elapsed: 1, drift_se: driftSe.map((_, d) => (d > 1 ? 0.001 : null)) }, long)?.any
-  assert.ok(choice && typeof choice === "object" && typeof choice.cautiousReturn === "number")
+  assert.ok(choice && typeof choice === "object" && typeof choice.cautiousDriftReturn === "number")
   const none = chooseTrades({ ...row, days_elapsed: 1 }, long)?.any
-  assert.ok(none && typeof none === "object" && none.cautiousReturn === null)
+  assert.ok(none && typeof none === "object" && none.cautiousDriftReturn === null)
   assert.ok(typeof choice.best.score === "number" && Number.isFinite(choice.best.score))
 })
 
@@ -154,7 +154,8 @@ test("each choice carries the study's drift to its exit, that drift's standard e
   assert.ok(choice.studyDrift > 0)
   assert.equal(choice.driftSe, driftSe[day])
   assert.equal(choice.breakEven, breakEvenDrift(setup, choice, assumptionsOf(r)))
-  assert.ok(choice.breakEven !== null && Math.abs(evaluate({ ...setup, curve: setup.curve.map((v, d) => (d === day ? setup.curve[1] + choice.breakEven! : v)) }, choice.legs, choice.expiry, choice.best.h, assumptionsOf(r)).expectedReturn) < 1e-6)
+  const { parts } = evaluate({ ...setup, curve: setup.curve.map((v, d) => (d === day ? setup.curve[1] + choice.breakEven! : v)) }, choice.legs, choice.expiry, choice.best.h, assumptionsOf(r))
+  assert.ok(choice.breakEven !== null && Math.abs(parts.drift + parts.costs) < 1e-9)
   const noSe = chooseTrades({ ...r, drift_se: null }, long)?.any
   assert.ok(noSe && typeof noSe === "object" && noSe.driftSe === null && noSe.studyDrift === choice.studyDrift)
 })
