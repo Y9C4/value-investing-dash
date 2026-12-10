@@ -4,7 +4,7 @@ import { breakEvenDrift, bsPrice, cautiousReturn, DEFAULTS, EARNINGS_FLAG, kindO
 
 const DEFAULT_RATE = 0.04
 
-// The in-house drift curve is an in-sample estimate; McLean and Pontiff (2016) put the selection-bias share of such effects at about 26%.
+// In-sample estimate: McLean and Pontiff (2016) attribute about 26% of such effects to selection.
 export const DRIFT_RETENTION = 0.74
 
 /** The side's pooled mean CAR indexed so curve[d] is day d (0..60); a day with no events carries the previous value. */
@@ -34,7 +34,7 @@ function impliedVol(type: OptType, S: number, K: number, r: number, tau: number,
   return (a + b) / 2
 }
 
-/** The engine's inputs for a stored setup, or null when it has no usable chain, price or drift curve. Drift after the current day is cut to DRIFT_RETENTION of the study's; its standard error stays raw. */
+/** Engine inputs for a stored setup, or null without a chain, price or curve. Later drift is cut to DRIFT_RETENTION. */
 export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
   const curve = curveOf(curveRows, row.side === "bull")
   const rate = row.rate ?? DEFAULT_RATE
@@ -96,7 +96,7 @@ export type Choice = {
   cautiousReturn: number | null
   /** The abnormal return to the exit at which expected return is zero; null outside ±50%. */
   breakEven: number | null
-  /** The study's expected abnormal return over that span (after the DRIFT_RETENTION cut), and its raw standard error if known. */
+  /** The study's drift over that span (after the cut) and its raw standard error if known. */
   studyDrift: number
   driftSe: number | null
 }
@@ -105,7 +105,7 @@ export type Choice = {
 export type NoTrade = "thin quotes" | "assignment risk"
 export type Slot = Choice | NoTrade
 
-/** Engine assumptions for a stored setup: market-neutral on both sides, the stock's vol ratio else the single-name default. */
+/** Engine assumptions for a stored setup: market-neutral, with its own vol ratio if known. */
 export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: true, rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
 
 /** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */

@@ -34,7 +34,7 @@ export type Assumptions = {
   maxSpreadPct: number
   /** Vol points added to every leg's implied volatility at exit; negative for an earnings IV crush. */
   ivShift: number
-  /** Share of each leg's quoted half-spread paid in and out, clamped to 0.25-1; the quoted spread still drives the liquidity gates. */
+  /** Share of the quoted half-spread paid, clamped to 0.25-1; the gates use the quoted spread. */
   spreadFraction: number
 }
 
@@ -351,7 +351,7 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
   // The next report is the setup's (Yahoo's calendar, else the last report plus 91 days), so an expiry past it carries a jump premium the model does not price separately.
   const flags = [...(assignment ? ["assignment risk"] : []), ...(maxPct > 0.1 ? ["wide market"] : []), ...(expiryDay > dayOf(setup.nextReport) ? [EARNINGS_FLAG] : [])]
   const hs = quotedHs * clampSpreadFraction(A.spreadFraction)
-  // Pay the ask on what we buy and receive the bid on what we sell, less the share of the spread a marketable order saves; negative is a credit.
+  // Mid plus the paid share of each half-spread; negative is a credit.
   const entry = mid + hs
   const width = legs.length > 1 ? Math.abs(legs[0].strike - legs[1].strike) : 0
   const cap = entry < 0 ? width + entry : entry

@@ -20,7 +20,7 @@ export const sided = (side: Side, x: number) => (side === "bull" ? x : -x)
 export const rowKind = ({ signal, best, stale }: { signal: Signal; best?: Choice; stale: boolean }): RowKind =>
   signal.status === "contradicted" ? "contradicted" : best && !stale ? (hasEdge(best.best.expectedReturn, best.cautiousReturn) ? "edge" : "noedge") : "none"
 
-/** Drift needed vs expected by the sell date, in the trade's direction; null without a break-even. */
+/** Drift needed vs expected by the sell date, in the trade's direction. */
 export function driftGap(side: Side, best: Choice): { need: number; have: number; se: number | null } | null {
   if (best.breakEven === null) return null
   return { need: sided(side, best.breakEven), have: sided(side, best.studyDrift), se: best.driftSe }
