@@ -207,7 +207,7 @@ export function TradePlan({ ticker, setup, cand, r, ivShift, selKey, sizingClass
             <Stat label="By position limit" info="Contracts whose capital at risk fits inside the position limit." value={plan.byLimit} />
             <Stat label="By max-loss guide" info="Contracts whose worst case, plus commissions, fits inside the max-loss guide." value={plan.byLoss} />
             <Stat label="Contracts" info="The smaller of the two. Zero means even one contract breaks a rule." value={`${plan.contracts} · ${plan.binding}`} />
-            <Stat label={credit ? "Total credit" : "Total cost"} info="Net premium for all contracts at the ask for what you buy and the bid for what you sell, before commissions." value={usd(Math.abs(plan.cost))} />
+            <Stat label={credit ? "Total credit" : "Total cost"} info="Net premium for all contracts at the estimated fill (mid price plus the share of each leg's half-spread set by Spread paid), before commissions." value={usd(Math.abs(plan.cost))} />
             <Stat label="Max loss" info="The worst case at expiry for all contracts, with commissions to open and close." value={usd(plan.maxLoss)} />
             <Stat label="Max gain" info="The best case at expiry for all contracts, after commissions. Unlimited for a long call." value={plan.maxGain === null ? "Unlimited" : usd(plan.maxGain)} />
             <Stat label="Commissions" info="One order per leg to open and one per leg to close." value={usd(plan.commissions)} />

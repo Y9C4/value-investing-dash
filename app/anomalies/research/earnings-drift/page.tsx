@@ -13,7 +13,9 @@ import {
 } from "@/components/ui/table"
 import { loadDriftDouble, loadDriftStudy } from "@/lib/drift"
 import { fifthPaths } from "@/lib/drift-paths"
+import { DRIFT_RETENTION } from "@/lib/drift-setups"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
+import { DEFAULTS } from "@/lib/option-lab"
 
 export const metadata = {
   title: "Earnings drift study",
@@ -31,6 +33,19 @@ const HORIZONS = [
 ] as const
 
 const SIDE_HORIZONS = [5, 20, 60] as const
+
+const TODAY_RULES = [
+  ["Market-neutral on both sides", "Option returns follow option beta, so the equity premium is not the anomaly (Coval & Shumway 2001)."],
+  ["Spread", `${formatPct(DEFAULTS.spreadFraction, 0)} of the quoted bid-ask gap is paid each way, what a marketable retail order pays (Muravyev & Pearson 2020).`],
+  ["Drift", `The study's drift is kept at ${formatPct(DRIFT_RETENTION, 0)}: McLean & Pontiff (2016) find anomalies fall about 26% out of sample and attribute that to selection on in-sample results. The sample is already after publication, so their larger post-publication decline is not applied again.`],
+  ["Edge bar", "Expected return after costs is positive, and still positive with the drift at the low end of its 95% range."],
+  ["Volatility", `Realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the expiry's at-the-money implied volatility, the single-stock average (Driessen, Maenhout & Vilkov 2013).`],
+] as const
+
+const TODAY_CAVEATS = [
+  "The study's benchmark is the S&P 500, not matched on size or beta, so part of the measured drift may be a size or beta load rather than an anomaly. Martineau (2022) finds no drift in large stocks since about 2006.",
+  "Bearish setups show almost no drift against the index.",
+] as const
 
 const QUINTILES = [1, 2, 3, 4, 5] as const
 const quintileLabel = (q: number) => (q === 1 ? "1 (lowest)" : q === 5 ? "5 (highest)" : String(q))
@@ -303,6 +318,27 @@ export default async function EarningsDriftResearchPage() {
         <PanelBody className="border-t border-border text-sm leading-relaxed text-muted-foreground">
           The reaction is large and unmistakable. Whether anything is left to earn after it is the
           question the drift rows answer.
+        </PanelBody>
+      </Panel>
+
+      <Panel>
+        <PanelHeader>
+          <PanelTitle>How the Today page judges a trade</PanelTitle>
+        </PanelHeader>
+        <PanelBody className="flex flex-col gap-3 text-sm leading-relaxed">
+          <ul className="flex flex-col gap-1.5">
+            {TODAY_RULES.map(([label, text]) => (
+              <li key={label}>
+                <span className="font-medium">{label}.</span> <span className="text-muted-foreground">{text}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs font-medium text-foreground">Caveats</p>
+          <ul className="flex flex-col gap-1.5 text-muted-foreground">
+            {TODAY_CAVEATS.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
         </PanelBody>
       </Panel>
     </div>

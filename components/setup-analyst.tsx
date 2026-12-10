@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { daysLabel, FLAG_INFO, legsLabel } from "@/lib/drift-setups"
 import type { Signal } from "@/lib/drift-signal"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { cautiousReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { breakEvenDrift, cautiousReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, SPREAD_FRACTION, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -56,7 +56,7 @@ const PART_INFO: Record<(typeof PARTS)[number]["key"] | (typeof GREEK_PARTS)[num
   drift: "What the stock's average post-announcement drift adds to the position's value.",
   market: "What the equity premium adds. Zero when the market is hedged.",
   carry: "The position's value change with no drift and no market premium: time decay, net of what the stock's growth at the risk-free rate adds. Usually negative for a bought option.",
-  costs: "The bid-ask gap paid on the way in and again on the way out.",
+  costs: "The share of the bid-ask gap paid on the way in and again on the way out, set by Spread paid above.",
   cash: "Interest on the money tied up in the premium, so the position is compared with cash.",
   delta: "What the stock's expected move adds, at the position's delta on the buy date.",
   gamma: "Delta changing as the stock moves: half of gamma times the expected squared move. Helps a bought option and hurts a sold one.",
@@ -71,7 +71,7 @@ const COLS: { key: string; label: string; info: React.ReactNode; num?: boolean; 
   { key: "structure", label: "Structure", info: "The kind of trade. Debit structures are bought; credit spreads sell the near leg and buy a further one for protection.", sort: (c) => c.structure },
   { key: "trade", label: "Trade", info: "The contracts to buy and sell.", sort: (c) => legsLabel(c.legs) },
   { key: "expiry", label: "Expiry", info: "When the contracts expire.", sort: (c) => c.expiry },
-  { key: "cost", label: "Cost / credit", num: true, info: "Net amount per contract (100 shares), at the ask for what you buy and the bid for what you sell. A credit is money received.", sort: (c) => c.best.entryCost },
+  { key: "cost", label: "Cost / credit", num: true, info: "Net amount per contract (100 shares) at the estimated fill: mid price plus the share of each leg's half-spread set by Spread paid. A credit is money received.", sort: (c) => c.best.entryCost },
   { key: "capital", label: "At risk", num: true, info: "Capital at risk per contract: the debit paid, or for a credit spread the strike width minus the credit. Expected return is measured against it.", sort: (c) => c.best.capitalAtRisk },
   { key: "gain", label: "Max gain", num: true, info: "The most the trade can make per contract at expiry. A long call or put has no practical cap.", sort: (c) => c.best.maxGain ?? Infinity },
   { key: "ret", label: "Exp. return", num: true, info: "Average return on capital at risk at the best holding period, after the bid-ask gap in and out, under the controls above.", sort: (c) => c.best.expectedReturn },
@@ -141,18 +141,17 @@ const tone = (x: number) => (x > 0 ? "text-undervalued" : x < 0 ? "text-overvalu
 export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, why }: { ticker: string; setup: Setup; quotes: Quote[]; estimatedRvRatio: number | null; signal: Signal; why: React.ReactNode }) {
   const [rvRatio, setRvRatio] = useState(clampRvRatio(estimatedRvRatio ?? DEFAULTS.rvRatio))
   const [erp, setErp] = useState(DEFAULTS.erp)
-  const [hedgeMarket, setHedgeMarket] = useState(setup.side === "bear")
+  const [hedgeMarket, setHedgeMarket] = useState(true)
   const [ivShift, setIvShift] = useState(0)
+  const [spreadFraction, setSpreadFraction] = useState(SPREAD_FRACTION)
   const [kind, setKind] = useState<Kind>("any")
   const [mode, setMode] = useState<(typeof MODES)[number]["key"]>("sources")
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "score", dir: -1 })
   const [showAll, setShowAll] = useState(false)
   const [picked, setPicked] = useState<{ id: string; h: number } | null>(null)
 
-  const { candidates: all, recommended, reason } = useMemo(
-    () => search(setup, quotes, { rvRatio, erp, hedgeMarket, ivShift }),
-    [setup, quotes, rvRatio, erp, hedgeMarket, ivShift],
-  )
+  const assumptions = useMemo(() => ({ rvRatio, erp, hedgeMarket, ivShift, spreadFraction }), [rvRatio, erp, hedgeMarket, ivShift, spreadFraction])
+  const { candidates: all, recommended, reason } = useMemo(() => search(setup, quotes, assumptions), [setup, quotes, assumptions])
   const list = useMemo(() => all.filter((c) => kind === "any" || kindOf(c.structure) === kind), [all, kind])
   const rows = useMemo(() => {
     const get = COLS.find((c) => c.key === sort.key)!.sort
@@ -191,9 +190,10 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
   const chosenResult = chosenCand?.curve.find((r) => r.h === picked?.h)
   // The default is the best trade of the chosen kind that passes the filters; with none, the user picks a cell.
   const rec = useMemo(() => pickRecommended(list), [list])
-  const cautious = useMemo(() => (rec ? cautiousReturn(setup, rec, { rvRatio, erp, hedgeMarket, ivShift }) : null), [rec, setup, rvRatio, erp, hedgeMarket, ivShift])
+  const cautious = useMemo(() => (rec ? cautiousReturn(setup, rec, assumptions) : null), [rec, setup, assumptions])
   const contradicted = signal.status === "contradicted"
   const edge = rec !== null && !contradicted && hasEdge(rec.best.expectedReturn, cautious)
+  const breakEven = useMemo(() => (rec && !edge ? breakEvenDrift(setup, rec, assumptions) : null), [rec, edge, setup, assumptions])
   const notes = [...signal.warnings, ...(rec?.best.flags.includes(EARNINGS_FLAG) ? [{ label: EARNINGS_FLAG, detail: FLAG_INFO[EARNINGS_FLAG] }] : [])]
   const recCell: Cell | null = rec ? { cand: rec, r: rec.best } : null
   const sel: Cell | null = chosenCand && chosenResult ? { cand: chosenCand, r: chosenResult } : recCell
@@ -253,13 +253,22 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
           display={`${ivShift > 0 ? "+" : ivShift < 0 ? "−" : ""}${Math.abs(ivShift)} pts`}
           onChange={setIvShift}
         />
+        <Slider
+          id="spread-paid"
+          label="Spread paid"
+          info={`The share of each leg's quoted bid-ask gap that a fill pays, in and again out. Muravyev and Pearson (2020) find that timed trades pay under 40% of the quoted spread and that the average effective spread is about a quarter below the quoted one; ${formatPct(SPREAD_FRACTION, 0)} is a middle assumption. At 100% every trade pays the full quoted gap. Liquidity and wide-market checks always use the quoted spread.`}
+          value={spreadFraction}
+          min={0.5}
+          max={1}
+          step={0.05}
+          display={formatPct(spreadFraction, 0)}
+          onChange={setSpreadFraction}
+        />
         <div className="flex items-center gap-2 text-sm">
           <Checkbox id="hedge" checked={hedgeMarket} onChange={(e) => setHedgeMarket(e.target.checked)} />
           <label htmlFor="hedge" className="cursor-pointer">Hedge the market</label>
           <Info title="Hedge the market" side="bottom">
-            {setup.side === "bear"
-              ? "The position\u2019s expected return assumes you also hold S&P 500 exposure matching the position\u2019s delta times the stock\u2019s beta, so the index\u2019s rise doesn\u2019t count against it. The hedge\u2019s own cost isn\u2019t modelled. On by default for bearish setups."
-              : "Removes the equity premium, as if the trade were paired with an offsetting index position sized by the stock\u2019s beta. What is left is the drift against the market, which is what the study measures."}
+            Both sides are market-neutral by default: the expected return assumes you also hold S&amp;P 500 exposure matching the position&rsquo;s delta times the stock&rsquo;s beta, so the index&rsquo;s moves neither help nor hurt. What is left is the drift against the market, which is what the study measures. The hedge&rsquo;s own cost isn&rsquo;t modelled. Unchecking it adds the stock&rsquo;s beta times the equity premium.
           </Info>
         </div>
         <Segmented label="Trade" value={kind} options={KINDS} onChange={setKind} />
@@ -579,6 +588,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                 : cautious === null
                   ? <>has no confidence interval on its drift yet.</>
                   : <>is expected to make {formatPct(rec.best.expectedReturn, 1)} of capital at risk after costs, but {formatPct(cautious, 1)} with the drift at the cautious end of its 95% interval.</>}{" "}
+              {breakEven !== null && `To break even by ${fmtDate(rec.best.exitDate)} the stock must drift ${formatSignedPct(breakEven, 1)}; the study expects ${formatSignedPct(setup.curve[setup.daysElapsed + rec.best.h] - setup.curve[setup.daysElapsed], 1)}. `}
               It is shown below so you can see why.</p>}
             {rec && edge && (
               <p className="rounded-md bg-primary/10 px-3 py-2 text-sm">
@@ -613,11 +623,11 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
                   <Fact
                     label={credit ? "Credit" : "Cost"}
-                    info="Net amount per share times 100 (one contract covers 100 shares), at the ask for what you buy and the bid for what you sell. For a credit spread it is money received up front."
+                    info="Net amount per share times 100 (one contract covers 100 shares) at the estimated fill: mid price plus the share of each leg's half-spread set by Spread paid. For a credit spread it is money received up front."
                     value={usd(Math.abs(sel.r.entryCost) * 100)}
                   />
                   <Fact label="Capital at risk" info="The most you can lose per contract by holding to expiry: the debit paid, or for a credit spread the strike width minus the credit. Expected return is measured against it." value={usd(sel.r.capitalAtRisk * 100)} />
-                  <Fact label="Expected return" info="Average return on capital at risk at the sell date, after paying the bid-ask gap in and out, under the controls above." value={formatSignedPct(sel.r.expectedReturn, 1)} className={tone(sel.r.expectedReturn)} />
+                  <Fact label="Expected return" info="Average return on capital at risk at the sell date, after paying the bid-ask gap in and out, under the controls above." value={formatSignedPct(sel.r.expectedReturn, 1)} className={edge ? tone(sel.r.expectedReturn) : undefined} />
                   <Fact label="Chance of profit" info="The share of modelled outcomes in which the trade sells for more than it cost, or for a credit spread, for more than it was sold for." value={formatPct(sel.r.probProfit, 0)} />
                   <Fact label="Buy by" info="The next session after the latest price data." value={fmtDate(setup.entryDate)} />
                   <Fact label="Sell on" info="The session after the chosen number of trading days held." value={`${fmtDate(sel.r.exitDate)} · ${daysLabel(sel.r.h)}`} />
