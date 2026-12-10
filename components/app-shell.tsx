@@ -9,6 +9,7 @@ import {
   RiDashboardLine,
   RiDatabase2Line,
   RiFilter3Line,
+  RiFlashlightLine,
   RiFlaskLine,
   RiInformationLine,
   RiLineChartLine,
@@ -33,7 +34,8 @@ const NAV = [
 ]
 
 const ANOMALY_NAV = [
-  { href: "/anomalies", label: "Today", icon: RiCalendarEventLine, match: (p: string) => p === "/anomalies" || p.startsWith("/anomalies/earnings-drift") },
+  { href: "/anomalies", label: "Today", icon: RiFlashlightLine, match: (p: string) => p === "/anomalies" || p.startsWith("/anomalies/earnings-drift") },
+  { href: "/anomalies/calendar", label: "Calendar", icon: RiCalendarEventLine, match: (p: string) => p.startsWith("/anomalies/calendar") },
   { href: "/anomalies/research", label: "Research", icon: RiBookOpenLine, match: (p: string) => p.startsWith("/anomalies/research") },
 ]
 

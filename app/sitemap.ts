@@ -11,6 +11,7 @@ const PAGES = [
   "/research/evidence",
   "/research/backtest",
   "/anomalies",
+  "/anomalies/calendar",
   "/anomalies/research",
   "/anomalies/research/earnings-drift",
   "/methodology",

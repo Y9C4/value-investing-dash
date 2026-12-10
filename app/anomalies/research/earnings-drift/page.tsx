@@ -1,5 +1,6 @@
 import { Breadcrumbs } from "@/components/breadcrumbs"
 import { Info } from "@/components/info"
+import { OpenEntryStudy } from "@/components/open-entry-study"
 import { EventDriftChart } from "@/components/research-charts"
 import { TStat } from "@/components/t-stat"
 import { Details, Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
@@ -319,6 +320,8 @@ export default async function EarningsDriftResearchPage() {
           The reaction is large; the drift rows show whether any return remains after it.
         </PanelBody>
       </Panel>
+
+      <OpenEntryStudy />
 
       <Panel>
         <PanelHeader>

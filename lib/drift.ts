@@ -2,6 +2,7 @@ import { unstable_cache } from "next/cache"
 
 import { toSignalSetup, withVol, type AnomalyId, type AnomalySignal, type SignalSetup } from "@/lib/anomaly-signals"
 import { toTodaySetup, type TodaySetup } from "@/lib/drift-setups"
+import type { StudyResult } from "@/lib/study-groups"
 import { selectAllRows, selectRows } from "@/lib/supabase"
 import { REVALIDATE_SECONDS, VALUATIONS_CACHE_TAG } from "@/lib/universe"
 
@@ -95,6 +96,44 @@ export type DriftRecent = Pick<
 const next = { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] }
 // Zero revalidate is how `selectRows` asks for `no-store`.
 const cacheFor = (fresh?: boolean) => (fresh ? { revalidate: 0 } : next)
+
+/** A `drift_schedule` row; the cuts are last quarter's fifth cut-offs, as surprise over price. */
+export type ScheduledReport = {
+  ticker: string
+  report_date: string
+  announced_at: string | null
+  eps_estimate: number | null
+  fetched_at: string
+  price: number | null
+  cut_bull: number | null
+  cut_bear: number | null
+}
+
+/** Empty when Supabase is unconfigured or the `drift_schedule` view is missing or empty. */
+export async function loadSchedule(): Promise<ScheduledReport[]> {
+  return (await selectAllRows<ScheduledReport>("drift_schedule", "select=*&order=report_date,ticker", next)) ?? []
+}
+
+/** Every stock's most recent announcement, newest first. */
+export async function loadAllLatestDrift(): Promise<LatestDrift[]> {
+  return (await selectAllRows<LatestDrift>("drift_latest", "select=*&order=report_date.desc,ticker", next)) ?? []
+}
+
+/** The entry-at-the-first-open study; null when its results or curves cannot be read. */
+export async function loadOpenEntry(): Promise<{
+  results: StudyResult[]
+  curve: { grp: string; day: number; car: number; se: number | null }[]
+} | null> {
+  const [results, curve] = await Promise.all([
+    selectRows<StudyResult>("drift_study_results", "select=*&study=eq.open-entry&order=sort", next),
+    selectRows<{ grp: string; day: number; car: number; se: number | null }>(
+      "drift_study_curves",
+      "select=grp,day,car,se&study=eq.open-entry&order=grp,day",
+      next
+    ),
+  ])
+  return results?.length && curve?.length ? { results, curve } : null
+}
 
 /** Null when Supabase is unconfigured, unreachable, or the study views are empty; `fresh` skips the data cache. */
 export async function loadDriftStudy(fresh?: boolean): Promise<{
