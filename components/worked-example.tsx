@@ -481,7 +481,7 @@ export function WorkedExample({
           Worked example: {ticker}
         </h2>
         <p className="text-sm text-muted-foreground">
-          Six steps, using today&rsquo;s top-ranked stock, {stock.name}.
+          {stock.name}, today&rsquo;s top-ranked stock, in six steps.
         </p>
       </div>
 
