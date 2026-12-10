@@ -40,12 +40,12 @@ export default async function AnomalyResearchPage() {
             )}
           </div>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            The spread is how much more the biggest earnings beats returned than the biggest misses, against the
-            index, over the 60 trading days after the first reaction.
+            Spread: return of the biggest earnings beats less that of the biggest misses, relative to the index,
+            over the 60 trading days after the first reaction.
           </p>
           <p className="text-sm leading-relaxed">
-            The effect has weakened in recent decades (Martineau 2022), so read this as a measurement of the
-            past, not a forecast for the next report.
+            The effect has weakened in recent decades (Martineau 2022): this measures the past and does not
+            forecast the next report.
           </p>
           <Link
             href="/anomalies/research/earnings-drift"

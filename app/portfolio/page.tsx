@@ -1,3 +1,4 @@
+import { Info } from "@/components/info"
 import { PortfolioBuilder } from "@/components/portfolio-builder"
 import type { FrontierResponse } from "@/lib/baseline-frontier"
 import { selectSnapshotRow } from "@/lib/supabase"
@@ -64,14 +65,15 @@ export default async function PortfolioPage({
     <div className="px-6 py-6 lg:px-10">
       <div className="mb-5 flex max-w-3xl flex-col gap-2">
         <h2 className="font-heading text-xl leading-snug sm:text-2xl">
-          Find the best mix of stocks for each level of risk
+          Efficient portfolios by risk level
         </h2>
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          The curve below shows the highest expected return available at each
-          level of volatility (the efficient frontier). It starts on the mix with
-          the best Sharpe ratio. Expected returns are shrunk toward the average
-          and are not forecasts; the optimiser fits three years of past prices, so
-          its Sharpe ratio is optimistic by construction.
+        <p className="flex items-center gap-1 text-sm text-muted-foreground">
+          In-sample estimates from three years of prices; not a forecast.
+          <Info title="Efficient frontier">
+            The curve gives the highest expected return at each level of volatility; the page opens on the best
+            Sharpe ratio. Expected returns are shrunk toward the average. Fitting past prices makes the Sharpe
+            ratio optimistic by construction.
+          </Info>
         </p>
       </div>
       <PortfolioBuilder

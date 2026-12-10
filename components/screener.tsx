@@ -10,6 +10,7 @@ import {
   RiEqualizerLine,
 } from "@remixicon/react"
 
+import { Info } from "@/components/info"
 import { Button } from "@/components/ui/button"
 import { ScreenerFilterRail } from "@/components/screener-filters"
 import {
@@ -211,15 +212,17 @@ function ScreenerGuide() {
   const items = [
     {
       term: "Value",
-      text: "Is the price low for the risk? We compare the return today's price implies (reverse DCF, median of four models) with the return the stock's risk requires. 100 is the cheapest stock in the index.",
+      text: "Price relative to risk; 100 is the cheapest stock.",
+      info: "The return today's price implies (reverse DCF, median of four models) against the return the stock's risk requires.",
     },
     {
       term: "Momentum",
-      text: "Has the price been rising? The return over the past year, leaving out the latest month. 100 rose the most.",
+      text: "Past-year return, excluding the latest month; 100 rose most.",
     },
     {
       term: "Score",
-      text: `The average of the two, re-ranked 0-100. We use this mix by default because it did best in the design period, ${holdoutClause(evidenceFor(DEFAULT_SIGNALS)!)}.`,
+      text: "Average of the two, re-ranked 0-100.",
+      info: `The default mix: it did best in the design period, ${holdoutClause(evidenceFor(DEFAULT_SIGNALS)!)}.`,
     },
   ]
 
@@ -231,7 +234,10 @@ function ScreenerGuide() {
       <dl className="grid gap-x-6 gap-y-2 md:col-span-3 md:grid-cols-3">
         {items.map((item) => (
           <div key={item.term}>
-            <dt className="text-sm font-semibold">{item.term}</dt>
+            <dt className="flex items-center gap-1 text-sm font-semibold">
+              {item.term}
+              {item.info && <Info title={item.term}>{item.info}</Info>}
+            </dt>
             <dd className="text-sm leading-relaxed text-muted-foreground">{item.text}</dd>
           </div>
         ))}
@@ -240,7 +246,7 @@ function ScreenerGuide() {
         href="/methodology"
         className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground md:col-span-3"
       >
-        How each measure is calculated and tested
+        Methodology
       </Link>
       <button
         type="button"
@@ -565,7 +571,7 @@ export function Screener({ stocks }: { stocks: Stock[] }) {
           {filters.signals.includes("value") && (filters.hideLowConfidence ? lowConfidenceHidden > 0 : lowConfidenceTotal > 0) && (
             <p className="text-xs text-muted-foreground" aria-live="polite">
               {filters.hideLowConfidence
-                ? `${lowConfidenceHidden} stocks with low-confidence valuations are hidden (still ranked). `
+                ? `${lowConfidenceHidden} low-confidence valuations hidden (still ranked). `
                 : `${lowConfidenceTotal} stocks are marked Models disagree. `}
               <button
                 type="button"

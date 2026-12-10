@@ -1,6 +1,8 @@
 import { Tex } from "@/components/tex"
 import Link from "next/link"
 
+import { Info } from "@/components/info"
+
 import { DistributionStrip } from "@/components/stock-verdict"
 import type { FrontierResponse } from "@/lib/baseline-frontier"
 import { DEVELOPMENT_SPAN, EVIDENCE, HOLDOUT_SPAN, evidenceFor } from "@/lib/evidence"
@@ -34,7 +36,7 @@ function Swatch({ className, style }: { className?: string; style?: React.CSSPro
 function Step({
   n,
   title,
-  text,
+  info,
   caption,
   href,
   link,
@@ -42,7 +44,7 @@ function Step({
 }: {
   n: number
   title: string
-  text: string
+  info: React.ReactNode
   caption: React.ReactNode
   href: string
   link: string
@@ -50,11 +52,11 @@ function Step({
 }) {
   return (
     <li className="flex flex-col gap-3 bg-card px-4 py-3.5">
-      <h3 className="flex items-baseline gap-2 text-sm font-semibold">
+      <h3 className="flex items-center gap-2 text-sm font-semibold">
         <span className="font-figure text-muted-foreground">{n}</span>
         {title}
+        <Info title={title}>{info}</Info>
       </h3>
-      <p className="min-h-[4.5rem] text-sm leading-relaxed text-muted-foreground">{text}</p>
       <div className="flex min-h-44 flex-1 flex-col justify-center">{children}</div>
       <p className="text-xs leading-relaxed text-muted-foreground">{caption}</p>
       <Link href={href} className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
@@ -88,7 +90,7 @@ function RequiredFigure({ stock }: { stock: Stock }) {
   const ke = r?.costOfEquity ?? null
   const wacc = r?.wacc ?? null
   const beta = stock.beta
-  if (ke === null && wacc === null) return <p className="text-xs text-muted-foreground">No discount rate could be built: no beta was measured.</p>
+  if (ke === null && wacc === null) return <p className="text-xs text-muted-foreground">No discount rate: no beta measured.</p>
 
   const scale = Math.max(ke ?? 0, wacc ?? 0)
   const weight = r?.equityWeight ?? null
@@ -476,66 +478,67 @@ export function WorkedExample({
     <section aria-labelledby="steps" className="flex flex-col gap-4">
       <div className="flex max-w-4xl flex-col gap-1.5">
         <h2 id="steps" className="font-heading text-xl leading-snug sm:text-2xl">
-          How the ranking works, using today&rsquo;s top stock: {ticker}
+          Worked example: {ticker}
         </h2>
         <p className="text-sm text-muted-foreground">
-          Six steps, with live numbers for {stock.name}.
+          Six steps, using today&rsquo;s top-ranked stock, {stock.name}.
         </p>
       </div>
 
       <ol className="grid gap-px overflow-clip rounded-lg border border-border bg-border md:grid-cols-2 xl:grid-cols-3">
         <Step
           n={1}
-          title="What return should it earn?"
-          text="Riskier stocks should pay more. We estimate the required return two ways: cost of equity (CAPM) and WACC, with the cost of debt taken from a synthetic credit rating."
+          title="Required return"
+          info="Riskier stocks should pay more. Two estimates: cost of equity (CAPM) and WACC, with the cost of debt from a synthetic credit rating. Beta is adjusted from its measured value toward the market average (Levi and Welch 2017)."
           caption={
             <>
               {betaRaw != null && stock.beta !== null ? (
-                <>Beta is {stock.beta.toFixed(2)}, adjusted from a measured {betaRaw.toFixed(2)} toward the market average (Levi and Welch 2017). </>
+                <>Beta {stock.beta.toFixed(2)} (measured {betaRaw.toFixed(2)})</>
               ) : null}
-              {stock.discountRates?.syntheticRating ? <>Synthetic credit rating: {stock.discountRates.syntheticRating}.</> : null}
+              {betaRaw != null && stock.beta !== null && stock.discountRates?.syntheticRating ? " · " : null}
+              {stock.discountRates?.syntheticRating ? <>synthetic rating {stock.discountRates.syntheticRating}</> : null}
             </>
           }
           href="/methodology#assumptions"
-          link="Every assumption"
+          link="Assumptions"
         >
           <RequiredFigure stock={stock} />
         </Step>
 
         <Step
           n={2}
-          title="What return does the price imply?"
-          text="A reverse DCF works backwards from today’s price to the return a buyer would earn if the forecast cash flows arrive. Four models each give an answer."
+          title="Implied return"
+          info="A reverse DCF works backwards from today’s price to the return a buyer would earn if the forecast cash flows arrive. Four models each give an estimate."
           caption={
             pair ? (
               <>
-                {solved} of {VALUATION_METHODS.length} models work for this stock. Their median implies {formatPct(pair.implied)}, against a required {formatPct(pair.required)}.
+                Median of {solved} of {VALUATION_METHODS.length} models: {formatPct(pair.implied)} implied, {formatPct(pair.required)} required.
               </>
             ) : (
               <>No model can be solved at today&rsquo;s price.</>
             )
           }
           href={`/stocks/${ticker}`}
-          link={`${ticker}’s full analysis`}
+          link={`${ticker} analysis`}
         >
           <ImpliedFigure stock={stock} />
         </Step>
 
         <Step
           n={3}
-          title="How big is the gap?"
-          text="Implied return minus required return gives the return gap. We rank every stock on it. The order has been useful; the size of the gap has not been a reliable forecast."
+          title="Return gap"
+          info="Implied return minus required return. Every stock is ranked on it. The order has been useful; the size of the gap has not been a reliable forecast."
           caption={
             alpha === null ? (
               <>No value reading.</>
             ) : (
               <>
-                A gap of {formatPp(alpha)} beats {below} of {gaps.length} stocks: value percentile {formatScore(ranking.value.get(ticker) ?? null)}.
+                {formatPp(alpha)}, above {below} of {gaps.length} stocks: value percentile {formatScore(ranking.value.get(ticker) ?? null)}.
               </>
             )
           }
           href="/methodology#value"
-          link="How value is measured"
+          link="Value method"
         >
           {alpha === null ? (
             <p className="text-sm text-muted-foreground">No model could value {ticker}.</p>
@@ -546,11 +549,11 @@ export function WorkedExample({
 
         <Step
           n={4}
-          title="Is the market noticing?"
-          text="Momentum is the past year’s price change, skipping the latest month. We average the value and momentum percentiles into one score from 0 to 100."
+          title="Momentum and score"
+          info="Momentum is the past year’s price change, skipping the latest month. The value and momentum percentiles are averaged into one score from 0 to 100."
           caption={
             <>
-              {ticker} scores {formatComposite(ranking.score.get(ticker) ?? null)}, the highest of {ranked.length} stocks with a confident valuation. Next:{" "}
+              Score {formatComposite(ranking.score.get(ticker) ?? null)}, highest of {ranked.length} stocks with a confident valuation; next:{" "}
               {ranked.slice(1, 4).map((s, i, next) => (
                 <span key={s.ticker}>
                   {i > 0 && (i === next.length - 1 ? " and " : ", ")}
@@ -562,7 +565,7 @@ export function WorkedExample({
             </>
           }
           href="/screener"
-          link={`All ${stocks.length} in the screener`}
+          link={`Screener: all ${stocks.length} stocks`}
         >
           <CompositeFigure stock={stock} stocks={stocks} ranking={ranking} topTen={topTen} />
           <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
@@ -574,12 +577,12 @@ export function WorkedExample({
 
         <Step
           n={5}
-          title="Was it tested fairly?"
-          text="We made every choice on the earlier months, locked the rules, then scored them on later months held back from the design. We changed how the four models are combined after that test, so those months have been looked at twice."
+          title="Out-of-sample test"
+          info="Every choice was made on the earlier months, the rules were locked, then scored on later months held back from the design. How the four models are combined changed after that test, so those months have been looked at twice."
           caption={
             chosen && kept !== null ? (
               <>
-                On unseen data the score kept {kept}% of its rank IC, and the t-stat fell from {chosen.development.t.toFixed(2)} to {chosen.holdout.t.toFixed(2)}.
+                Unseen test (viewed twice): {kept}% of rank IC retained, t-stat {chosen.development.t.toFixed(2)} to {chosen.holdout.t.toFixed(2)}.
               </>
             ) : null
           }
@@ -591,16 +594,16 @@ export function WorkedExample({
 
         <Step
           n={6}
-          title="Build a portfolio"
-          text="The optimiser takes the stocks you pick and finds the mix with the most expected return for its risk, using Bayes-Stein returns and Ledoit-Wolf covariance."
+          title="Portfolio construction"
+          info="The optimiser takes selected stocks and finds the mix with the most expected return for its risk, using Bayes-Stein returns and Ledoit-Wolf covariance."
           caption={
             tan ? (
               <>
-                The best mix has a Sharpe ratio of {tan.sharpe.toFixed(2)}
-                {frontier?.market ? <> (S&amp;P 500: {frontier.market.sharpe.toFixed(2)})</> : null} across {positions} stocks. These figures are fitted to the last three years of prices, so they are not a forecast.
+                Max Sharpe {tan.sharpe.toFixed(2)}
+                {frontier?.market ? <> (S&amp;P 500: {frontier.market.sharpe.toFixed(2)})</> : null}, {positions} stocks; in-sample on three years of prices, not a forecast.
               </>
             ) : (
-              <>Runs on the stocks you tick, using three years of daily prices and a 10% cap per stock.</>
+              <>Selected stocks, three years of daily prices, 10% cap per stock.</>
             )
           }
           href="/portfolio"

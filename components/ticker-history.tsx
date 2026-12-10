@@ -326,7 +326,7 @@ export function PriceChartLoader({ ticker }: { ticker: string }) {
       <div className="rounded-lg border border-border bg-card px-4 py-3">
         <p className="text-sm text-destructive">{error}</p>
         <p className="mt-1 text-xs text-muted-foreground">
-          Only the price chart is affected. The rest of the page is complete.
+          Only the price chart is affected.
         </p>
       </div>
     )

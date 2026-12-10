@@ -31,7 +31,6 @@ import { SignalBar } from "@/components/signal-scale"
 import { DASH, formatMarketCap, formatPct, formatPp, formatSharePrice, formatSignedPct } from "@/lib/format"
 import { useScrollPane } from "@/lib/use-scroll-pane"
 import {
-  BAND_BASIS,
   BAND_LABELS,
   BAND_TEXT_CLASS,
   IMPLIED_BASIS,
@@ -130,10 +129,9 @@ const COLUMNS: Column[] = [
     align: "left",
     help: {
       title: "Score",
-      body: "The average of the selected percentiles (value and momentum by default), re-ranked from 0 to 100 across the index. It orders stocks; it does not forecast a return.",
+      body: "Average of the selected percentiles (value and momentum by default), re-ranked 0-100. It orders stocks; it does not forecast a return.",
       points: [
-        "One decimal, because about 500 stocks put neighbouring ranks only 0.2 apart.",
-        "Blank means one of the selected measures could not be calculated for this stock.",
+        "Blank: a selected measure could not be calculated.",
         `Value + momentum: ${describeEvidence(evidenceFor(["value", "momentum"])!)} ${significanceNote(evidenceFor(["value", "momentum"])!)}`,
       ],
     },
@@ -159,10 +157,7 @@ const COLUMNS: Column[] = [
       title: "Value percentile",
       body: IMPLIED_BASIS,
       points: [
-        "The bar and number are the percentile, 0-100, on the return gap. 100 is the cheapest stock in the index.",
-        "The signed figure is the gap itself, in percentage points (pp) a year, the median of the models that solved.",
-        "Models disagree: the models are too few or too far apart for the figure to be trusted. See the badge for why.",
-        BAND_BASIS,
+        "Number: percentile 0-100, 100 cheapest. Signed figure: the gap.",
       ],
     },
     cell: (stock, { ranking, methods }) => {
@@ -191,11 +186,10 @@ const COLUMNS: Column[] = [
     align: "left",
     help: {
       title: "Momentum percentile",
-      body: "The price return from twelve months ago to one month ago, dividends included, often called 12-1 momentum (Jegadeesh & Titman 1993). The latest month is skipped because it tends to reverse.",
+      body: "Return from twelve months ago to one month ago, dividends included (12-1 momentum, Jegadeesh & Titman 1993). The latest month is skipped because it tends to reverse.",
       points: [
-        "The number is the percentile, 0-100. 100 rose the most.",
-        "The signed figure is the return itself.",
-        "Blank when there is not yet a year of prices.",
+        "Number: percentile 0-100, 100 rose most. Signed figure: the return.",
+        "Blank without a year of prices.",
       ],
     },
     cell: (stock) => (
@@ -282,7 +276,7 @@ const COLUMNS: Column[] = [
     label: "Revenue growth",
     align: "right",
     group: "ratios",
-    help: { title: "Revenue growth", body: "How fast sales have grown, using the two-year compound rate where available and the one-year rate otherwise. Past growth rarely persists, so the models fade it toward the long-run rate." },
+    help: { title: "Revenue growth", body: "Sales growth: the two-year compound rate where available, otherwise one year. Past growth rarely persists, so the models fade it toward the long-run rate." },
     cell: (stock) => formatSignedPct(stock.revenueGrowth),
   },
   {
@@ -303,7 +297,7 @@ const COLUMNS: Column[] = [
     help: {
       title: "Annualised return",
       body: "Mean daily log return over the last 252 sessions × 252, on dividend-adjusted closes.",
-      points: ["Past returns are a poor guide to future ones, so the optimiser tones them down (Bayes-Stein) before using them."],
+      points: ["Past returns are a weak guide, so the optimiser shrinks them (Bayes-Stein) before use."],
     },
     cell: (stock) => formatSignedPct(stock.realisedReturn),
   },
@@ -313,7 +307,7 @@ const COLUMNS: Column[] = [
     label: "Volatility, 1y",
     align: "right",
     group: "risk",
-    help: { title: "Annualised volatility", body: "How much the price swings: the standard deviation of daily log returns over the last 252 sessions, scaled to a year. Higher means a bumpier ride." },
+    help: { title: "Annualised volatility", body: "Standard deviation of daily log returns over the last 252 sessions, annualised. Higher means larger price swings." },
     cell: (stock) => formatPct(stock.volatility),
   },
   {

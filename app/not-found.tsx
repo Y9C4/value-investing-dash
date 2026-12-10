@@ -25,8 +25,8 @@ export default function NotFound() {
       </h2>
       <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
         {ticker
-          ? "This site covers current S&P 500 members only. Search by ticker or company name above (share classes use a hyphen, as in BRK-B), or browse them all in the screener."
-          : "It may have moved. Try one of these."}
+          ? "Coverage is limited to current S&P 500 members. Search above (share classes use a hyphen, as in BRK-B) or open the screener."
+          : "Available pages:"}
       </p>
       <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
         {[

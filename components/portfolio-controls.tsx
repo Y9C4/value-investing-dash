@@ -41,12 +41,12 @@ function ControlGroup({
   label,
   children,
 }: {
-  label: string
+  label: React.ReactNode
   children: React.ReactNode
 }) {
   return (
     <div className="flex flex-col gap-3 bg-card px-6 py-4">
-      <span className="text-xs font-semibold text-muted-foreground">
+      <span className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
         {label}
       </span>
       {children}
@@ -386,7 +386,7 @@ export function PortfolioControls({
       <ControlGroup label="Diversification">
         <SliderField
           id="gamma"
-          label="Spread weights evenly"
+          label="Even weighting"
           info={
             <Info title="L2 penalty (γ)">
               Penalises large positions so weight spreads across more stocks. 0 means no penalty. Higher values
@@ -432,17 +432,23 @@ export function PortfolioControls({
           this changes what the models say about the one on screen, and lands
           immediately — which is why it sits last, apart from the dials that
           need the button. */}
-      <ControlGroup label="Valuation models">
-        <span className="text-xs leading-snug text-muted-foreground">
-          Which reverse-DCF models count towards the return gap of holdings.
-          Updates straight away and does not change the portfolios.
-        </span>
+      <ControlGroup
+        label={
+          <>
+            Valuation models
+            <Info title="Valuation models">
+              Which reverse-DCF models count towards the return gap of holdings. Updates immediately and does
+              not change the portfolios.
+            </Info>
+          </>
+        }
+      >
         <div className="flex flex-col gap-1.5">
           {VALUATION_METHODS.map((method) => (
             <ToggleRow
               key={method.id}
               label={method.label}
-              note={`Works for ${methodCoverage[method.id] ?? 0} of ${heldCount} holdings`}
+              note={`Covers ${methodCoverage[method.id] ?? 0} of ${heldCount} holdings`}
               info={<Info title={method.full}>{method.blurb}</Info>}
               checked={methods.length === 0 || methods.includes(method.id)}
               onChange={() => {

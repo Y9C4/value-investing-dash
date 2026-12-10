@@ -36,9 +36,9 @@ const SIDE_HORIZONS = [5, 20, 60] as const
 const TODAY_RULES = [
   ["Market-neutral on both sides", "Option returns follow option beta, so the equity premium is not the anomaly (Coval & Shumway 2001)."],
   ["Spread", `${formatPct(DEFAULTS.spreadFraction, 0)} of the quoted bid-ask gap is paid each way, what a marketable retail order pays (Muravyev & Pearson 2020).`],
-  ["Drift", "Measured against the average reporting stock in the same quarter, not the index: today's S&P 500 members beat the index by about 0.7% per 60 sessions in this sample while the equal-weight index has lagged the cap-weighted one, so that gain is survivorship, not an anomaly. It is used at full size: McLean & Pontiff (2016) put the selection part of anomaly decay at 26% and the post-publication decline at 58%, but this sample comes after both, so neither is applied again."],
-  ["Moves since the report", "No veto. In 2015-26 events the drift still to come did not depend on the drift already seen: regressing it on the move to date at days 10, 20 and 30 gives a slope of -0.04 for bullish and for bearish setups (t -0.7 and -0.9). Setups that had moved more than one standard deviation against the signal went on to drift +1.0% (bullish) and +0.7% (bearish), against +0.3% and +0.2% for the rest, measured against the average reporting stock. A note appears from half a deviation."],
-  ["Edge bar", "Expected return after costs is positive, and the drift on its own, at the low end of its 95% range, still covers the round-trip costs."],
+  ["Drift", "Measured against the average reporting stock in the same quarter, not the index. In this sample today's S&P 500 members beat the index by about 0.7% per 60 sessions while the equal-weight index has lagged the cap-weighted one, so that gain is survivorship, not an anomaly. Drift is used at full size: McLean & Pontiff (2016) put the selection part of anomaly decay at 26% and the post-publication decline at 58%, but this sample postdates both, so neither is applied again."],
+  ["Moves since the report", "No veto. In 2015-26 events, remaining drift did not depend on drift already seen: regressing it on the move to date at days 10, 20 and 30 gives a slope of -0.04 for bullish and bearish setups (t -0.7 and -0.9). Setups more than one standard deviation against the signal went on to drift +1.0% (bullish) and +0.7% (bearish), against +0.3% and +0.2% for the rest, relative to the average reporting stock. A note appears from half a deviation."],
+  ["Edge bar", "Expected return after costs is positive, and drift alone, at the low end of its 95% range, still covers round-trip costs."],
   ["Volatility", `Realised volatility is ${formatPct(DEFAULTS.rvRatio, 0)} of the traded option's own implied volatility, the single-stock average (Driessen, Maenhout & Vilkov 2013).`],
 ] as const
 
@@ -72,10 +72,10 @@ export default async function EarningsDriftResearchPage() {
 
   const verdict =
     d60.t_stat >= 2 && d60.spread > 0
-      ? "After the first reaction, the biggest earnings beats kept pulling ahead."
+      ? "After the first reaction, the biggest earnings beats continued to outperform."
       : d60.spread > 0
-        ? "After the first reaction, the extra drift is too small to tell from luck."
-        : "After the first reaction, the biggest earnings beats did not keep pulling ahead."
+        ? "After the first reaction, the further drift is not distinguishable from chance."
+        : "After the first reaction, the biggest earnings beats did not continue to outperform."
 
   // Every ranked report with its whole window observed; the spread rows count only deciles 1 and 10.
   const reports = study.curve.filter((p) => p.day === 1).reduce((n, p) => n + p.events, 0)
@@ -93,12 +93,12 @@ export default async function EarningsDriftResearchPage() {
         <div className="flex flex-col gap-4">
           <h2 id="verdict" className="font-heading text-2xl leading-snug">{verdict}</h2>
           <p className="text-sm leading-relaxed">
-            Each quarter we ranked S&amp;P 500 companies by how far their reported earnings beat or
-            missed analysts&rsquo; estimates, split them into ten groups, and followed each group&rsquo;s
-            return against the index. Decile 10 is the biggest beats, decile 1 the biggest misses.
-            The spread is decile 10 minus decile 1. The market reacts within three days
-            ({formatSignedPct(reaction.spread, 2)}), then the gap {d60.spread > 0 ? "widened" : "moved"} by{" "}
-            {formatSignedPct(d60.spread, 2)} over the next 60 trading days, or until the next report if it came sooner.
+            Each quarter, S&amp;P 500 companies are ranked by how far reported earnings beat or missed
+            analyst estimates, split into ten groups and tracked against the index. Decile 10 holds the
+            biggest beats, decile 1 the biggest misses; the spread is decile 10 minus decile 1. The market
+            reacts within three days ({formatSignedPct(reaction.spread, 2)}), then the gap{" "}
+            {d60.spread > 0 ? "widened" : "moved"} by {formatSignedPct(d60.spread, 2)} over the next 60
+            trading days, or until the next report if it came sooner.
           </p>
           <dl className="grid grid-cols-2 gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-3 [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5">
             {stats.map(({ label, hint, spread }) => (
@@ -147,7 +147,7 @@ export default async function EarningsDriftResearchPage() {
         <Panel className="self-start">
           <PanelHeader>
             <PanelTitle>
-              How the top and bottom fifths moved
+              Top and bottom fifths
               <Info title="Fifths" side="bottom">
                 Each quarter&rsquo;s reports are ranked by surprise. The top fifth is the biggest beats (deciles 9 and 10),
                 the bottom fifth the biggest misses (deciles 1 and 2). Lines are their average return against the average
@@ -231,13 +231,12 @@ export default async function EarningsDriftResearchPage() {
           <Panel>
             <PanelHeader>
               <PanelTitle>
-                Two surprises, one signal
-                <Info title="Two surprises, one signal" side="bottom">
-                  Our version of Livnat &amp; Mendenhall (2006) Table 8. Each report is ranked twice, by the analyst
-                  surprise and by how far earnings rose on the same quarter a year earlier (scaled by price), both into
-                  quintiles on the previous quarter&rsquo;s breakpoints. Cells show drift to day 60 against the average
-                  stock reporting that quarter. Their own figures were &minus;3.5% for low on both and +3.4% for high on
-                  both.
+                Analyst surprise by earnings trend
+                <Info title="Analyst surprise by earnings trend" side="bottom">
+                  A version of Livnat &amp; Mendenhall (2006) Table 8. Reports are ranked twice, by analyst surprise and by
+                  price-scaled year-on-year earnings change, into quintiles on the previous quarter&rsquo;s
+                  breakpoints. Cells show day-60 drift against the average reporting stock. The paper reports
+                  &minus;3.5% for low on both and +3.4% for high on both.
                 </Info>
               </PanelTitle>
               <PanelMeta>drift to day 60 vs the average stock · * t of 2 or more · ** t of 3 or more</PanelMeta>
@@ -317,14 +316,13 @@ export default async function EarningsDriftResearchPage() {
           </Table>
         </div>
         <PanelBody className="border-t border-border text-sm leading-relaxed text-muted-foreground">
-          The reaction is large and unmistakable. Whether anything is left to earn after it is the
-          question the drift rows answer.
+          The reaction is large; the drift rows show whether any return remains after it.
         </PanelBody>
       </Panel>
 
       <Panel>
         <PanelHeader>
-          <PanelTitle>How the Today page judges a trade</PanelTitle>
+          <PanelTitle>Trade assessment on the Today page</PanelTitle>
         </PanelHeader>
         <PanelBody className="flex flex-col gap-3 text-sm leading-relaxed">
           <ul className="flex flex-col gap-1.5">

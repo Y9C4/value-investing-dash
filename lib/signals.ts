@@ -35,7 +35,9 @@ export type SignalComponent = {
 }
 
 /** Stated wherever an IC is shown. */
-export const SIGNAL_EVIDENCE = `Rank IC measures how well one month's ranking predicted the order of the next month's returns, after removing common market factors. 0 means no better than chance. We designed everything on ${DEVELOPMENT_SPAN} (${EVIDENCE.signals[0].development.months} months), locked the rules, then tested them on ${HOLDOUT_SPAN} (${EVIDENCE.signals[0].holdout.months} months), which they had not been fitted to. We changed how the four models are combined after that first test, so those months have now been looked at twice. A t-stat of about 2 or more suggests a result is unlikely to be luck.`
+export const RANK_IC_NOTE = "Rank IC measures how well one month's ranking predicted the order of the next month's returns, after removing common market factors. 0 is no better than chance. A t-stat of about 2 or more suggests a result is unlikely to be luck."
+
+export const SIGNAL_EVIDENCE = `The rules were designed on ${DEVELOPMENT_SPAN} (${EVIDENCE.signals[0].development.months} months), locked, then tested on unseen data, ${HOLDOUT_SPAN} (${EVIDENCE.signals[0].holdout.months} months). The model combination changed after that first test, so those months have been viewed twice.`
 
 /** "0.054 (t = 1.92)". */
 export function formatIc(stats: { ic: number; t: number }): string {
@@ -53,7 +55,7 @@ export const SIGNAL_COMPONENTS: SignalComponent[] = [
     label: "Value",
     full: "Implied excess return, reverse DCF",
     blurb:
-      "The yearly return today's price implies, minus the return the stock's risk requires, taken as the median of up to four reverse-DCF models (FCFF, residual income, revenue and shareholder yield), so one outlying model does not set the figure. We solve for the return from the price instead of estimating a fair value.",
+      "Price-implied annual return less the risk-required return: the median of up to four reverse-DCF models (FCFF, residual income, revenue, shareholder yield), so one outlier does not set it. No fair value is estimated.",
     formula: "\\alpha = \\operatorname{median}_i \\, (r_i - k_i)",
   },
   {
@@ -61,7 +63,7 @@ export const SIGNAL_COMPONENTS: SignalComponent[] = [
     label: "Momentum",
     full: "12-1 month price momentum",
     blurb:
-      "The return from twelve months ago to one month ago, often written 12-1 momentum (Jegadeesh & Titman 1993), measured on dividend-adjusted closes. The latest month is left out because it tends to reverse. It shows whether the market has started to re-rate the stock.",
+      "The return from twelve months ago to one month ago (12-1 momentum, Jegadeesh & Titman 1993) on dividend-adjusted closes. The latest month is excluded because it tends to reverse. It indicates whether the market has started to re-rate the stock.",
     formula: "\\text{MOM} = \\frac{P_{t-21}}{P_{t-252}} - 1",
   },
   {

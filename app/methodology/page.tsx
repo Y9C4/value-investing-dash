@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { DEVELOPMENT_SPAN, EVIDENCE, HOLDOUT_SPAN, evidenceFor, formatStat } from "@/lib/evidence"
 import { PROFILE } from "@/lib/profile"
 import { GRAHAM_NOTE } from "@/lib/screen"
-import { DEFAULT_SIGNALS, SIGNAL_COMPONENTS, SIGNAL_EVIDENCE } from "@/lib/signals"
+import { DEFAULT_SIGNALS, RANK_IC_NOTE, SIGNAL_COMPONENTS, SIGNAL_EVIDENCE } from "@/lib/signals"
 import { cn } from "@/lib/utils"
 import { MIN_BETA_SESSIONS, SHARES_WINDOW_DAYS, STATEMENT_STALE_DAYS } from "@/lib/warehouse-spec"
 
@@ -47,7 +47,7 @@ const ASSUMPTIONS = [
 
 /** Choices with no canonical value, labelled as such. Each returns no reading rather than a guess. */
 const JUDGEMENT_CALLS = [
-  "Value is marked Models disagree when too few of the models that apply to the stock solve (3 of 4; banks and insurers have no WACC, so both of their two), when the implied returns are more than 15 percentage points apart or more than 5 apart and wider than their middle value, or when one was capped. These cut-offs are our judgement; no study sets them.",
+  "Value is marked Models disagree when too few applicable models solve (3 of 4; banks and insurers have no WACC, so both of their two), when implied returns are more than 15 percentage points apart (or more than 5 apart and wider than their middle value), or when one was capped. These cut-offs are judgement calls; no study sets them.",
   "Earnings surprise counts only if reported in the last 100 days.",
   `A beta needs at least ${MIN_BETA_SESSIONS} daily observations.`,
   `Share count is the ${SHARES_WINDOW_DAYS}-day median, to smooth out data errors; a count is published only with each quarterly filing.`,
@@ -90,14 +90,14 @@ const GLOSSARY = [
 const MODELS = [
   { name: "FCFF", against: "WACC", text: "Compares free cash flow to the firm with enterprise value." },
   { name: "Residual income", against: "Cost of equity", text: "Starts from book value, adds earnings above the cost of equity, and compares that with market cap. It works for banks." },
-  { name: "Revenue", against: "WACC", text: "Starts from sales and assumes the cash margin moves toward the sector median, so it works for companies whose cash flow is negative for now." },
-  { name: "Shareholder yield", against: "Cost of equity", text: "Counts dividends plus net buybacks, the cash an owner actually receives." },
+  { name: "Revenue", against: "WACC", text: "Starts from sales and assumes the cash margin moves toward the sector median, so it applies to companies with temporarily negative cash flow." },
+  { name: "Shareholder yield", against: "Cost of equity", text: "Counts dividends plus net buybacks, the cash an owner receives." },
 ]
 
 const BUILD = [
-  { name: "Database", text: "Supabase Postgres. Prices and company accounts are stored exactly as downloaded, every rate, ratio and ranking is calculated from them in SQL, and the site can only read the results." },
+  { name: "Database", text: "Supabase Postgres. Prices and company accounts are stored as downloaded; every rate, ratio and ranking is calculated from them in SQL. The site has read-only access to the results." },
   { name: "Data service", text: "A Python FastAPI app on Cloud Run. It downloads data from yfinance and runs the portfolio optimiser (PyPortfolioOpt with Clarabel). Anything that writes data needs a secret token." },
-  { name: "Website", text: "Next.js and React, reading one cached snapshot. Your browser only re-ranks stocks when you switch a model or measure on or off." },
+  { name: "Website", text: "Next.js and React, reading one cached snapshot. The browser re-ranks stocks only when a model or measure is switched on or off." },
 ]
 
 const DEFAULT_ID = evidenceFor(DEFAULT_SIGNALS)?.id
@@ -143,26 +143,25 @@ export default function MethodologyPage() {
 
       <article className="mt-8 max-w-3xl text-[0.9375rem] leading-[1.7] xl:mt-0 [&_p]:max-w-[42rem]">
         <p className="mb-5 font-heading text-[1.75rem] leading-snug sm:text-3xl">
-          For every S&amp;P 500 stock we ask: what return does today&rsquo;s price
-          imply, and is that enough for the risk?
+          Each S&amp;P 500 stock is assessed on the return today&rsquo;s price
+          implies, relative to the return its risk requires.
         </p>
         <p className="text-muted-foreground">
-          We don&rsquo;t put a fair value on any stock. We rank stocks against each
-          other on that question, then combine the ranking with momentum (has the
-          market started to notice?). Earnings surprise (did the business just
-          beat expectations?) can be added in the screener. Numbers are
+          No fair value is estimated. Stocks are ranked against each other on that
+          measure, and the ranking is combined with momentum (whether the market
+          has started to respond). Earnings surprise (whether the business has just
+          beaten expectations) can be added in the screener. Figures are
           recalculated after each trading day.
         </p>
 
         <Section id="value" n={1} title="Value: reverse DCF">
           <p>
-            A conventional DCF assumes a discount rate and produces a fair value.
-            Small changes to that rate swing the answer widely, and one unusual
-            year of cash flow can make a stock look 700% undervalued. A reverse
-            DCF works the other way round. It takes the price as given and solves
-            for the annual return that would make five years of forecast cash
-            flow, plus a terminal value, worth exactly that price. A return is
-            much easier to sanity-check.
+            A conventional DCF assumes a discount rate and produces a fair value
+            that is highly sensitive to that rate; one unusual year of cash flow
+            can make a stock look 700% undervalued. A reverse DCF takes the price
+            as given and solves for the annual return at which five years of
+            forecast cash flow, plus a terminal value, equal that price. A return
+            is much easier to check for plausibility.
           </p>
           <figure className="mb-6 overflow-clip rounded-lg border border-border bg-card">
             <div className="px-4 py-3 text-base">
@@ -171,13 +170,14 @@ export default function MethodologyPage() {
               <Tex block>{"\\text{gap} = r - \\text{required return}"}</Tex>
             </div>
             <figcaption className="border-t border-border px-4 py-2 text-xs leading-5 text-muted-foreground">
-              We solve the first line for <Tex>r</Tex>. <Tex>{"\\text{CF}_t"}</Tex> is the forecast cash flow in year <Tex>t</Tex>, and <Tex>g</Tex> is
+              The first line is solved for <Tex>r</Tex>. <Tex>{"\\text{CF}_t"}</Tex> is the forecast cash flow in year <Tex>t</Tex>, and <Tex>g</Tex> is
               the long-run growth rate. The value ranking uses the gap.
             </figcaption>
           </figure>
           <p>
-            Four models each produce an implied return. We subtract the required
-            return from each, then take the median of the models that work for that company, with each implied return capped at −20% to +50%.
+            Each of four models produces an implied return. The required return is
+            subtracted from each, and the median is taken over the models that work
+            for the company, with each implied return capped at −20% to +50%.
           </p>
           <ul className="mb-4 grid gap-px overflow-clip rounded-lg border border-border bg-border sm:grid-cols-2 [&>li]:bg-card [&>li]:px-4 [&>li]:py-3.5">
             {MODELS.map((m) => (
@@ -193,19 +193,18 @@ export default function MethodologyPage() {
           <p>
             The screener shows value as a percentile from 0 to 100 and splits the
             index into five groups, redrawn at every refresh (Fama and French
-            1992). &ldquo;Q5 · cheapest&rdquo; means the cheapest 20% compared with
-            the rest of the index, not that the stock trades below what it is
-            worth. Each stock page also runs the FCFF model to find the growth
-            today&rsquo;s price assumes, next to the growth the company has
-            actually delivered.
+            1992). &ldquo;Q5 · cheapest&rdquo; means the cheapest 20% relative to
+            the rest of the index; it does not mean the stock trades below its
+            worth. Each stock page also solves the FCFF model for the growth
+            today&rsquo;s price assumes, shown beside the growth delivered.
           </p>
         </Section>
 
         <Section id="factors" n={2} title="Momentum and earnings surprise">
           <p>
-            Cheap stocks are often cheap for a reason, so two further measures ask
-            whether anything is changing. Combining value with momentum is one of
-            the most robust results in asset pricing, because the two tend to
+            Cheap stocks are often cheap for a reason, so two further measures
+            test whether anything is changing. The value and momentum combination
+            is among the most robust results in asset pricing, as the two tend to
             work at different times (Asness, Moskowitz and Pedersen 2013).
           </p>
           <ul className="mb-4 divide-y divide-border overflow-clip rounded-lg border border-border bg-card">
@@ -228,8 +227,8 @@ export default function MethodologyPage() {
         <Section id="evidence" n={3} title="How it was tested">
           <p>
             Every signal was backtested month by month on the S&amp;P 500, using only
-            accounts that were public at the time. We measured how well each
-            ranking predicted the next month&rsquo;s returns after removing the five
+            accounts that were public at the time. Each ranking is scored on how
+            well it predicted next-month returns after removing the five
             Fama-French factors.
           </p>
           <h3>Design period and unseen test</h3>
@@ -268,16 +267,16 @@ export default function MethodologyPage() {
               </TableBody>
             </Table>
             <div className="border-t border-border px-4 py-3 text-xs leading-5 text-muted-foreground">
-              {SIGNAL_EVIDENCE} * marks a t-stat of 2 or more, ** of 3 or more. Charts, the full table and the
+              {RANK_IC_NOTE} {SIGNAL_EVIDENCE} * marks a t-stat of 2 or more, ** of 3 or more. Charts, the full table and the
               notebooks are on the{" "}
               <Link href="/research" className={LINK}>backtest results</Link> page.
             </div>
           </Exhibit>
 
-          <h3>Does reverse DCF beat a simple ratio?</h3>
+          <h3>Reverse DCF versus simple ratios</h3>
           <p>
-            With flat growth a reverse DCF is just a yield, so it is only worth the
-            effort if its assumptions add something. We tested each model against
+            With flat growth a reverse DCF reduces to a yield, so it is worthwhile
+            only if its assumptions add information. Each model was tested against
             the simple ratio built from the same figures, on the same stocks.
           </p>
           <Exhibit>
@@ -324,13 +323,13 @@ export default function MethodologyPage() {
             sector-relative multiples, failed and was dropped.
           </p>
 
-          <h3>What the evidence does not show</h3>
+          <h3>Limitations</h3>
           <ul className="mb-4 divide-y divide-border overflow-clip rounded-lg border border-border bg-card text-sm leading-6 [&>li]:px-4 [&>li]:py-3">
-            <li>The default ranking has not been proven. Value + momentum reached t = {EVIDENCE.signals[0].development.t.toFixed(2)} in the design period ({DEVELOPMENT_SPAN}) and t = {EVIDENCE.signals[0].holdout.t.toFixed(2)} in the unseen test ({HOLDOUT_SPAN}), where about 2 is the usual bar. It stays the default because it was chosen before the test, and choosing again afterwards would leave nothing tested on unseen data. The one change made after the test was how the four models are combined (median instead of mean, for robustness), so the unseen months have been looked at twice.</li>
-            <li>The samples are short: {EVIDENCE.signals[0].development.months} design months and {EVIDENCE.signals[0].holdout.months} test months. Once many signals have been tried, one needs a t-stat near 3 to be convincing (Harvey, Liu and Zhu 2016).</li>
-            <li>Value on its own did not make money as a simple buy-cheap, sell-expensive portfolio. In the design period the cheapest fifth minus the most expensive {VALUE_LS.longShort < 0 ? "lost" : "made"} {pct1(VALUE_LS.longShort)} a month before factor adjustment. Against the five Fama-French factors its alpha is {alphaPct}% a year (t = {formatStat(VALUE_LS.alphaT)}), with large exposure to value (HML) and profitability (RMW). Most of what it picks up is those known factors.</li>
-            <li>The size of the gap is not a forecast. A stock priced to return 5 points more than required did not go on to earn 5 points more. The calibration slope (1 would be a perfect forecast) was {formatStat(EVIDENCE.calibration.development.slope)} in the design period and {formatStat(EVIDENCE.calibration.holdout.slope)} in the test, so we rank on the gap and do not forecast with it.</li>
-            <li>The test uses today&rsquo;s S&amp;P 500 members, so companies that dropped out are missing. That tends to flatter the results.</li>
+            <li>The default ranking is not proven. Value + momentum reached t = {EVIDENCE.signals[0].development.t.toFixed(2)} in the design period ({DEVELOPMENT_SPAN}) and t = {EVIDENCE.signals[0].holdout.t.toFixed(2)} in the unseen test ({HOLDOUT_SPAN}), against a usual bar of about 2. It remains the default because it was chosen before the test; choosing again afterwards would leave nothing tested on unseen data. The one change made after the test, combining the four models by median instead of mean for robustness, means the unseen months have been looked at twice.</li>
+            <li>Samples are short: {EVIDENCE.signals[0].development.months} design months and {EVIDENCE.signals[0].holdout.months} test months. Once many signals have been tried, a t-stat near 3 is needed to be convincing (Harvey, Liu and Zhu 2016).</li>
+            <li>Value alone did not make money as a simple buy-cheap, sell-expensive portfolio. In the design period the cheapest fifth minus the most expensive {VALUE_LS.longShort < 0 ? "lost" : "made"} {pct1(VALUE_LS.longShort)} a month before factor adjustment. Against the five Fama-French factors its alpha is {alphaPct}% a year (t = {formatStat(VALUE_LS.alphaT)}), with large exposure to value (HML) and profitability (RMW). Most of what it captures is those known factors.</li>
+            <li>The size of the gap is not a forecast: a stock priced to return 5 points more than required did not go on to earn 5 points more. The calibration slope (1 would be a perfect forecast) was {formatStat(EVIDENCE.calibration.development.slope)} in the design period and {formatStat(EVIDENCE.calibration.holdout.slope)} in the test, so the gap is used for ranking, not forecasting.</li>
+            <li>The test uses today&rsquo;s S&amp;P 500 members, so companies that dropped out are missing, which tends to flatter the results.</li>
             <li>2023 to 2026 was led by very large growth companies, a poor stretch for value.</li>
           </ul>
         </Section>
@@ -338,8 +337,8 @@ export default function MethodologyPage() {
         <Section id="assumptions" n={4} title="Assumptions">
           <p>
             Each setting below lists its source: published research, a regulatory
-            rule or a backtest result. Where data is missing we show a dash, never
-            a guess or a zero.
+            rule or a backtest result. Missing data is shown as a dash, never as an
+            estimate or zero.
           </p>
           <Exhibit>
             <Table className="text-[0.8125rem]">
@@ -362,7 +361,7 @@ export default function MethodologyPage() {
             </Table>
           </Exhibit>
 
-          <h3>Our own judgement calls</h3>
+          <h3>Judgement calls</h3>
           <p>These have no standard setting. When one of these checks fails, the stock gets no figure.</p>
           <ul className="mb-4 divide-y divide-border overflow-clip rounded-lg border border-border bg-card text-sm leading-6 [&>li]:px-4 [&>li]:py-2.5">
             {JUDGEMENT_CALLS.map((j) => <li key={j}>{j}</li>)}
@@ -374,13 +373,13 @@ export default function MethodologyPage() {
           <h3>Portfolio optimiser</h3>
           <p>
             The efficient frontier uses three years of dividend-adjusted daily
-            prices. A Ledoit-Wolf covariance matrix steadies the noisy risk
+            prices. A Ledoit-Wolf covariance matrix stabilises the noisy risk
             estimates, and Bayes-Stein expected returns pull noisy historical
             averages toward the minimum-variance portfolio (Jorion 1986). No stock
             can exceed 10% (the UCITS single-issuer limit) unless fewer than ten
-            stocks make that impossible. The optimiser knows nothing about value;
-            the return gap shown beside it is what the reverse-DCF models say about
-            the portfolio it chose.
+            stocks make that impossible. The optimiser uses no valuation input; the
+            return gap shown beside it is the reverse-DCF models&rsquo; reading of
+            the chosen portfolio.
           </p>
         </Section>
 

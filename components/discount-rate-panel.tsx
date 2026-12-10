@@ -1,5 +1,6 @@
 import { Tex } from "@/components/tex"
 import { noWaccReason } from "@/components/stock-readings"
+import { Details } from "@/components/ui/panel"
 import { formatPct } from "@/lib/format"
 import type { DiscountRates, Stock } from "@/lib/valuation"
 
@@ -116,7 +117,7 @@ export function DiscountRatePanel({
         />
       </dl>
 
-      <div className="flex flex-col gap-1 border-t border-border pt-3 text-sm text-muted-foreground">
+      <Details summary="Formulas" className="border-t border-border pt-3">
         <div>
           <Tex>{"\\beta = 0.75\\,\\beta_{\\text{Vasicek}} + 0.25 \\times 0.9"}</Tex>, from 252 daily returns on the
           Fama-French market factor (Levi &amp; Welch 2017)
@@ -129,7 +130,7 @@ export function DiscountRatePanel({
           Jan 2026)
         </div>
         <div>No WACC for financial firms. <Tex>r_f</Tex> is the 10Y because a DCF discounts over decades.</div>
-      </div>
+      </Details>
     </div>
   )
 }

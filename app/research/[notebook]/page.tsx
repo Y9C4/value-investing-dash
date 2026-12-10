@@ -61,7 +61,7 @@ function CellOutput({ output, figure }: { output: Output; figure: number | null 
   if (output.kind === "html") {
     return (
       <div
-        className="notebook-output my-2 max-h-[28rem] overflow-auto"
+        className="notebook-output my-2 max-h-[28rem] overflow-auto [&_th]:whitespace-normal"
         dangerouslySetInnerHTML={{ __html: output.html }}
       />
     )
@@ -91,12 +91,11 @@ export default async function NotebookPage({ params }: PageProps<"/research/[not
       </div>
 
       <aside className="flex max-w-3xl flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm leading-relaxed">
-        <p className="font-semibold">In plain terms</p>
+        <p className="font-semibold">Summary</p>
         {nb.slug === "backtest" ? (
           <p className="text-muted-foreground">
-            This is the working research used to design the ranking, on data from
-            Mar 2023 to Jan 2025. It was written before the unseen test, whose
-            result is in{" "}
+            Working research used to design the ranking, on data from Mar 2023 to
+            Jan 2025. It predates the unseen test, reported in{" "}
             <Link href="/research/evidence" className="underline underline-offset-2 hover:text-foreground">
               Evidence for the dashboard&rsquo;s claims
             </Link>
@@ -104,18 +103,16 @@ export default async function NotebookPage({ params }: PageProps<"/research/[not
           </p>
         ) : (
           <p className="text-muted-foreground">
-            This notebook recalculates the numbers shown on the site. The ranking
-            was designed on one stretch of history, then tested on later
-            months held back from the design (and looked at twice, after the
-            way the four models are combined changed). The short version: on unseen data it pointed
+            Recalculates the figures shown on the site. The ranking was designed on
+            one period and tested on later held-out months, which were viewed twice
+            because the model-combination rule changed. On unseen data it pointed
             the right way, but not strongly enough to rule out luck.
           </p>
         )}
         <p className="text-muted-foreground">
           Rank IC: how well a ranking predicted the order of next month&rsquo;s
           returns (0 is chance). Development: the months used for design. Holdout:
-          the months kept back for testing. Code is folded away; open any block to
-          read it.
+          the months kept back for testing. Code cells are collapsed.
         </p>
       </aside>
 

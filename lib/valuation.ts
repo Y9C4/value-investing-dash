@@ -298,11 +298,11 @@ export const BAND_BASIS =
 
 /** Shown behind the info trigger on the value column and tiles. */
 export const IMPLIED_BASIS =
-  "The return gap is the yearly return today's price implies, minus the return the stock's risk requires (WACC for FCFF and revenue, cost of equity for residual income and shareholder yield), taken as the median of the selected reverse-DCF models, each capped at -20% to +50%. +2 pp means the price implies 2 percentage points a year more than required. In testing, the order of stocks by this gap was informative but its size was not, so we rank on it and do not treat it as a forecast."
+  "Return gap: the yearly return today's price implies, less the risk-required return, as the median of the selected reverse-DCF models. +2 pp means 2 percentage points a year more than required. In testing, the order of stocks by this gap was informative but its size was not: a ranking, not a forecast."
 
 /** Shown wherever a low-confidence valuation is flagged or hidden. */
 export const LOW_CONFIDENCE_BASIS =
-  "A valuation is low confidence when too few of the models that apply to the stock solved (3 of 4, or both of a bank's or insurer's two, which have no WACC), when their implied returns are more than 15 percentage points apart (or more than 5 apart and wider than their middle value), or when one fell outside -20% to +50% and was capped. These cut-offs are our judgement, not taken from research."
+  "Low confidence: too few applicable models solved (3 of 4; banks and insurers have no WACC, so both of two), implied returns more than 15 percentage points apart (or more than 5 apart and wider than their middle value), or one outside -20% to +50% and capped. The cut-offs are judgement calls, not research findings."
 
 export const BAND_LABELS: Record<ValuationBand, string> = {
   "deep-value": "Q5 · cheapest",

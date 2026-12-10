@@ -21,6 +21,7 @@ import {
 } from "@/components/portfolio-composition"
 import { PortfolioControls } from "@/components/portfolio-controls"
 import { PortfolioList } from "@/components/portfolio-list"
+import { Info } from "@/components/info"
 import { Button } from "@/components/ui/button"
 import {
   Panel,
@@ -286,7 +287,7 @@ export function PortfolioBuilder({
       // state rather than anything about their settings.
       if (res.status === 431) {
         throw new Error(
-          "Your browser sent request headers too large for the server " +
+          "The browser sent request headers too large for the server " +
           "(HTTP 431), so the optimiser was never reached. Clearing this " +
           "site's cookies usually fixes it.",
         )
@@ -551,9 +552,8 @@ export function PortfolioBuilder({
           the whole index unless that is said out loud. */}
       {staleSet && (
         <p role="status" className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm">
-          That screener link was made for an older version of the index and
-          can&rsquo;t be read. This is the full index instead. Filter again in
-          the screener for a fresh link.
+          Screener link outdated by an index change; showing the full index.
+          Filter again for a new link.
         </p>
       )}
 
@@ -626,8 +626,7 @@ export function PortfolioBuilder({
                   plausible curve, and the curve is the thing people believe. */}
               {showResults && (
                 <p className="text-xs text-muted-foreground">
-                  Everything below is from the last successful run, not these
-                  settings.
+                  Showing the last successful run, not these settings.
                 </p>
               )}
             </div>
@@ -696,7 +695,16 @@ export function PortfolioBuilder({
                         ? gapTextClass(consensus.impliedAlpha)
                         : undefined
                     }
-                    label="Return gap of holdings"
+                    label={
+                      <>
+                        Return gap of holdings
+                        <Info title="Return gap of holdings">
+                          Price-implied minus required return of the stocks held, weighted. Negative means the
+                          optimiser holds stocks this site&rsquo;s valuation calls expensive, because it
+                          optimises past returns, not the valuation signal.
+                        </Info>
+                      </>
+                    }
                     value={
                       consensus.ratedHoldings > 0
                         ? formatPp(consensus.impliedAlpha)
@@ -797,7 +805,7 @@ export function PortfolioBuilder({
                     : loading
                       ? `${solving}. This usually takes five to twenty seconds.`
                       : error
-                        ? "The optimiser could not run (reason above). Nothing is plotted, because the example curve is not a result for this set."
+                        ? "Optimisation failed (reason above). The example curve is not a result for this set and is not shown."
                         : `Press Run optimisation to calculate using these ${tickers.length} stocks.`}
                 </p>
                 {tooFew && (

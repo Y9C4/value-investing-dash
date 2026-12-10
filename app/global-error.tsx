@@ -35,9 +35,8 @@ export default function GlobalError({
             Market data is unavailable
           </h1>
           <p style={{ margin: "0 0 20px", lineHeight: 1.5, color: "#98a2b0" }}>
-            We could not load the data, and there is no saved copy to show.
-            Rather than risk showing wrong numbers, we show none. Try again in a
-            few minutes.
+            The data could not be loaded and no saved copy exists, so no figures
+            are shown. Try again in a few minutes.
             {error.digest && ` Reference: ${error.digest}.`}
           </p>
           <button

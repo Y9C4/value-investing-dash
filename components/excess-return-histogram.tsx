@@ -1,3 +1,4 @@
+import { Info } from "@/components/info"
 import { formatPp } from "@/lib/format"
 import { histogram } from "@/lib/rank"
 
@@ -27,12 +28,12 @@ export function ExcessReturnHistogram({
 
   return (
     <figure className="flex flex-col gap-2">
-      <figcaption
-        className="text-sm text-muted-foreground"
-        title={`Bin width ${((bins[0].hi - bins[0].lo) * 100).toFixed(1)} pp (Freedman-Diaconis rule)`}
-      >
-        Return gap for {values.length} stocks, in percentage points (pp) a year. Taller
-        bars mean more stocks; the end bars include everything beyond them.
+      <figcaption className="flex items-center gap-1 text-sm text-muted-foreground">
+        Return gap, {values.length} stocks, percentage points (pp) a year
+        <Info title="Distribution">
+          Taller bars mean more stocks; the end bars include everything beyond them. Bin width{" "}
+          {((bins[0].hi - bins[0].lo) * 100).toFixed(1)} pp (Freedman-Diaconis rule).
+        </Info>
       </figcaption>
 
       <div
@@ -83,8 +84,8 @@ export function ExcessReturnHistogram({
         <span className="absolute right-0">{pp(hi)}</span>
       </div>
       <div className="flex flex-col gap-0.5 text-xs text-muted-foreground sm:flex-row sm:justify-between sm:gap-4" aria-hidden="true">
-        <span>← priced to return less than required: expensive</span>
-        <span className="sm:text-right">more than required: cheap →</span>
+        <span>← below required return: expensive</span>
+        <span className="sm:text-right">above required return: cheap →</span>
       </div>
     </figure>
   )

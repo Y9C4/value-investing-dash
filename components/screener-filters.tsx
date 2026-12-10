@@ -38,6 +38,7 @@ import {
 import {
   SIGNAL_BANDS,
   SIGNAL_BAND_FILL,
+  RANK_IC_NOTE,
   SIGNAL_BAND_LABELS,
   SIGNAL_COMPONENTS,
   SIGNAL_EVIDENCE,
@@ -117,34 +118,6 @@ function Chip({
   )
 }
 
-/** What each strategy finds and where its rule comes from: the detail the compact radios leave out. */
-function StrategyInfo() {
-  return (
-    <Popover>
-      <PopoverTrigger openOnHover delay={200} aria-label="About Strategy" className="size-4 shrink-0">
-        <RiInformationLine className="size-3.5" aria-hidden="true" />
-      </PopoverTrigger>
-      <PopoverContent side="right" className="max-h-(--available-height) max-w-sm gap-3 overflow-y-auto">
-        <PopoverTitle>Strategy</PopoverTitle>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          A strategy sets what the score is made of and which stocks are kept. Search and sector filters apply
-          on top. Changing a quintile filter or the score&rsquo;s ingredients makes it custom.
-        </p>
-        <dl className="flex flex-col gap-2.5 border-t border-border pt-2.5">
-          {PRESETS.map((preset) => (
-            <div key={preset.id} className="flex flex-col gap-0.5">
-              <dt className="text-xs font-semibold">{preset.label}</dt>
-              <dd className="text-xs leading-relaxed text-muted-foreground">
-                {preset.blurb} {preset.basis}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </PopoverContent>
-    </Popover>
-  )
-}
-
 /**
  * The methodology panel for one model: what it computes, and when it declines
  * to answer. A popover rather than a tooltip because it is needed to read the
@@ -188,7 +161,7 @@ function MethodInfo({
 
         <div className="flex flex-col gap-1.5">
           <span className="text-xs font-semibold">
-            Can&rsquo;t be calculated when
+            Not calculated when
           </span>
           <ul className="flex flex-col gap-1">
             {method.refusesWhen.map((reason) => (
@@ -204,7 +177,7 @@ function MethodInfo({
         </div>
 
         <p className="border-t border-border pt-2 text-xs leading-relaxed text-muted-foreground">
-          Works for {coverage} of {total} stocks
+          Covers {coverage} of {total} stocks
           {total > 0 && <> ({((coverage / total) * 100).toFixed(0)}%)</>}.
         </p>
       </PopoverContent>
@@ -425,9 +398,11 @@ export function ScreenerFilterRail({
   // WAI-ARIA radio group: arrows move focus and check the next radio, wrapping.
   function moveStrategy(event: React.KeyboardEvent) {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
-    if (!step) return
+    // The info triggers share the group; arrows on one must not change the strategy.
+    const from = radios.current.indexOf(event.target as HTMLButtonElement)
+    if (!step || from < 0) return
     event.preventDefault()
-    const next = (radios.current.indexOf(event.target as HTMLButtonElement) + step + PRESETS.length) % PRESETS.length
+    const next = (from + step + PRESETS.length) % PRESETS.length
     radios.current[next]?.focus()
     onChange(applyPreset(filters, PRESETS[next].id))
   }
@@ -468,42 +443,57 @@ export function ScreenerFilterRail({
         </p>
       </div>
 
-      <FilterGroup label="Strategy" info={<StrategyInfo />}>
+      <FilterGroup
+        label="Strategy"
+        info={
+          <Info title="Strategy">
+            A strategy sets the score&rsquo;s ingredients and which stocks are kept. Search and sector filters
+            apply on top. Changing a quintile filter or an ingredient makes the screen custom.
+          </Info>
+        }
+      >
         <div className="flex flex-col gap-1" role="radiogroup" aria-label="Strategy" onKeyDown={moveStrategy}>
           {PRESETS.map((preset, index) => {
             const active = filters.preset === preset.id
             return (
-              <button
-                key={preset.id}
-                ref={(el) => {
-                  radios.current[index] = el
-                }}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                // Roving tab stop: the checked radio, or the first while the screen is custom.
-                tabIndex={active || (filters.preset === null && index === 0) ? 0 : -1}
-                onClick={() => onChange(applyPreset(filters, preset.id))}
-                className={cn(
-                  "flex flex-col rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground",
-                  active ? "border-primary bg-primary/10" : "border-border hover:border-foreground/40"
-                )}
-              >
-                <span className={cn("text-sm font-medium", active ? "text-foreground" : "text-muted-foreground")}>
-                  {preset.label}
-                </span>
-                <span className="text-xs text-muted-foreground">{preset.short}</span>
-              </button>
+              <div key={preset.id} className="flex items-center gap-1">
+                <button
+                  ref={(el) => {
+                    radios.current[index] = el
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  // Roving tab stop: the checked radio, or the first while the screen is custom.
+                  tabIndex={active || (filters.preset === null && index === 0) ? 0 : -1}
+                  onClick={() => onChange(applyPreset(filters, preset.id))}
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-col rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground",
+                    active ? "border-primary bg-primary/10" : "border-border hover:border-foreground/40"
+                  )}
+                >
+                  <span className={cn("text-sm font-medium", active ? "text-foreground" : "text-muted-foreground")}>
+                    {preset.label}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{preset.short}</span>
+                </button>
+                <Info title={preset.label}>
+                  {preset.blurb} {preset.basis}
+                </Info>
+              </div>
             )
           })}
           {filters.preset === null && (
             <p className="text-xs text-muted-foreground">
-              Custom: your filters no longer match any strategy above.
+              Custom filters: no strategy matches.
             </p>
           )}
         </div>
         {filters.graham && (
-          <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">{GRAHAM_NOTE}</p>
+          <p className="flex items-center gap-1 border-t border-border pt-3 text-xs text-muted-foreground">
+            Partial Graham screen, not backtested.
+            <Info title="Graham screen">{GRAHAM_NOTE}</Info>
+          </p>
         )}
       </FilterGroup>
 
@@ -511,7 +501,7 @@ export function ScreenerFilterRail({
         label="Valuation confidence"
         info={
           <Info title="Low-confidence valuations">
-            {LOW_CONFIDENCE_BASIS} Hidden stocks are still ranked, so the percentiles of the rest do not change.
+            {LOW_CONFIDENCE_BASIS} Hidden stocks stay ranked.
           </Info>
         }
       >
@@ -578,8 +568,8 @@ export function ScreenerFilterRail({
         label="Score quintile"
         info={
           <Info title="Score quintile">
-            Scored stocks split into five equal groups. Q5 is the top 20% on the
-            score.
+            Scored stocks split into five equal groups; Q5 is the top 20%. Scores show one decimal because
+            about 500 stocks put neighbouring ranks 0.2 apart.
           </Info>
         }
       >
@@ -632,7 +622,8 @@ export function ScreenerFilterRail({
               </>
             ) : (
               <>This combination has not been backtested.</>
-            )}
+            )}{" "}
+            <Info title="Rank IC" className="align-middle">{RANK_IC_NOTE}</Info>
           </p>
         </FilterGroup>
 
@@ -640,9 +631,10 @@ export function ScreenerFilterRail({
           label="Models used for value"
           info={
             <Info title="Reverse-DCF models">
-              Each reverse-DCF model finds the yearly return today&rsquo;s price implies and subtracts the return
-              the stock&rsquo;s risk requires. Value takes the median of the ones switched on, so turning one off re-ranks
-              every stock. Each shows how many of the {total} stocks it works for.
+              Each model solves for the return today&rsquo;s price implies, capped at −20% to +50%, less the
+              required return (WACC for FCFF and revenue, cost of equity otherwise). Value is the median of the
+              selected models that solve; &ldquo;Not valued&rdquo; means none did. Switching one off re-ranks
+              every stock. Backtests use all four.
             </Info>
           }
         >
@@ -666,10 +658,6 @@ export function ScreenerFilterRail({
               />
             ))}
           </div>
-          <p className="border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-            Each stock takes the median of whichever selected models work for it. &ldquo;Not
-            valued&rdquo; means none did. Backtest figures use all four.
-          </p>
         </FilterGroup>
 
         <FilterGroup

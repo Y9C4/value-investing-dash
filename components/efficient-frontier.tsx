@@ -20,6 +20,7 @@ import {
   PanelMeta,
   PanelTitle,
 } from "@/components/ui/panel"
+import { Info } from "@/components/info"
 import {
   ChartConfig,
   ChartContainer,
@@ -233,7 +234,15 @@ export function TrustPanel({ data }: { data: FrontierResponse }) {
   return (
     <Panel>
       <PanelHeader>
-        <PanelTitle>How much to trust this</PanelTitle>
+        <PanelTitle>
+          Reliability
+          <Info title="In-sample figures">
+            Expected returns are shrunk
+            {data.shrinkage_weight != null && ` ${formatAxisPercent(data.shrinkage_weight)}`} toward the average
+            and are not forecasts. Weights were chosen on the same prices they are scored on, so the in-sample
+            Sharpe is optimistic by construction; the ±2 SE range covers sampling noise only.
+          </Info>
+        </PanelTitle>
         <PanelMeta>in-sample, fitted on {fitted}</PanelMeta>
       </PanelHeader>
       <PanelBody className="flex flex-col gap-3">
@@ -267,23 +276,22 @@ export function TrustPanel({ data }: { data: FrontierResponse }) {
 
         {holdout && (
           <p className="text-sm leading-relaxed">
-            On the last {formatSpan(holdout.test_years)}, the same weights, fitted on the{" "}
-            {formatSpan(holdout.fit_years)} before that, scored a Sharpe of{" "}
-            {figure(holdout.max_sharpe.sharpe.toFixed(2))} versus{" "}
-            {figure(holdout.equal_weight.sharpe.toFixed(2))} for equal weight
+            Out of sample ({formatSpan(holdout.test_years)}): Sharpe{" "}
+            {figure(holdout.max_sharpe.sharpe.toFixed(2))}, equal weight{" "}
+            {figure(holdout.equal_weight.sharpe.toFixed(2))}
             {holdout.market && (
               <>
-                {" "}and {figure(holdout.market.sharpe.toFixed(2))} for the S&amp;P 500
+                , S&amp;P 500 {figure(holdout.market.sharpe.toFixed(2))}
               </>
             )}
-            . One window is an example, not proof
-            {holdout.sharpe_se != null && (
-              <>
-                : a Sharpe over this span carries a standard error of about{" "}
-                {figure(`±${holdout.sharpe_se.toFixed(1)}`)}
-              </>
-            )}
-            .
+            .{" "}
+            <Info title="Out-of-sample check" className="align-middle">
+              Weights fitted on the {formatSpan(holdout.fit_years)} before the last{" "}
+              {formatSpan(holdout.test_years)}, then scored on it. One window is an example, not proof
+              {holdout.sharpe_se != null &&
+                `: a Sharpe over this span has a standard error of about ±${holdout.sharpe_se.toFixed(1)}`}
+              .
+            </Info>
           </p>
         )}
         {holdout === null && (
@@ -292,27 +300,11 @@ export function TrustPanel({ data }: { data: FrontierResponse }) {
           </p>
         )}
 
-        <div className="flex flex-col gap-1.5 text-xs leading-relaxed text-muted-foreground">
-          {data.max_stock_weight && data.n_assets && data.max_stock_weight * data.n_assets < 1.05 && (
-            <p>
-              The {formatAxisPercent(data.max_stock_weight)} position cap leaves almost no room to
-              differ from equal weight, so these two portfolios are nearly the same.
-            </p>
-          )}
-          <p>
-            Expected returns are shrunk
-            {data.shrinkage_weight != null && ` ${formatAxisPercent(data.shrinkage_weight)}`}{" "}
-            toward the average and are not forecasts. The weights were chosen on the same
-            prices they are scored on, so the in-sample Sharpe is optimistic by
-            construction; the ±2 SE range allows for sampling noise only.
+        {data.max_stock_weight && data.n_assets && data.max_stock_weight * data.n_assets < 1.05 ? (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            The {formatAxisPercent(data.max_stock_weight)} position cap leaves these two portfolios nearly equal.
           </p>
-          <p>
-            Return gap of holdings, in the strip above, is the price-implied return minus
-            the required return of the stocks held. Negative means the optimiser holds
-            stocks this site&rsquo;s own valuation calls expensive, because it optimises
-            past returns, not the valuation signal.
-          </p>
-        </div>
+        ) : null}
       </PanelBody>
     </Panel>
   )

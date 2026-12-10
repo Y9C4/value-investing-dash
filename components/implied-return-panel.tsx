@@ -38,11 +38,23 @@ function ImpliedGrowth({ stock }: { stock: Stock }) {
     ? "p.a.: no g₀ up to 100% reaches the current EV."
     : impliedGrowth === null
       ? noGrowthReason(stock)
-      : <><Tex>g_0</Tex> fading linearly to <Tex>{"g = 2.5\\%"}</Tex> over 5 years, solved at WACC. Sensitive as <Tex>{"\\text{WACC} \\to g"}</Tex>.</>
+      : "p.a., solved at WACC"
 
   return (
     <div className="grid grid-cols-2 gap-px border-b border-border bg-border [&>*]:bg-card [&>*]:px-4 [&>*]:py-3">
-      <Stat label={<span>Market-implied FCFF growth (<Tex>g_0</Tex>)</span>} value={assumed} hint={why} />
+      <Stat
+        label={
+          <>
+            <span>Market-implied FCFF growth (<Tex>g_0</Tex>)</span>
+            <Info title="Market-implied growth">
+              <Tex>g_0</Tex> fades linearly to <Tex>{"g = 2.5\\%"}</Tex> over 5 years and is solved at WACC. The
+              result is sensitive as <Tex>{"\\text{WACC} \\to g"}</Tex>.
+            </Info>
+          </>
+        }
+        value={assumed}
+        hint={why}
+      />
       <Stat
         label="Trailing revenue CAGR"
         value={formatSignedPct(stock.revenueGrowth)}

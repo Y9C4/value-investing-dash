@@ -1,3 +1,4 @@
+import { Info } from "@/components/info"
 import { missingReason } from "@/components/stock-readings"
 import { noModelCause } from "@/lib/reasons"
 import { formatMarketCap, formatPct, formatPp, formatSharePrice } from "@/lib/format"
@@ -135,9 +136,11 @@ function ConfidenceCallout({ stock }: { stock: Stock }) {
   if (reading.lowConfidence !== true) return null
   return (
     <div role="note" className="flex flex-col gap-2 border border-border bg-muted/40 px-3 py-2.5">
-      <p className="text-sm font-semibold">The models disagree, so treat this alpha with care.</p>
-      <p className="text-sm leading-relaxed text-muted-foreground">
-        {confidenceNotes(reading).join(" ")} The headline is their median; here is what each one says.
+      <p className="flex items-center gap-1 text-sm font-semibold">
+        Models disagree: low confidence in this alpha.
+        <Info title="Models disagree">
+          {confidenceNotes(reading).join(" ")} The headline is the median of the models.
+        </Info>
       </p>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
         {VALUATION_METHODS.map((method) => {
@@ -155,12 +158,12 @@ function ConfidenceCallout({ stock }: { stock: Stock }) {
 }
 
 const VALUE_PLACE: Record<ReturnType<typeof valuationBand>, string> = {
-  "deep-value": "in the cheapest quintile (Q5) of the S&P 500 on value",
-  undervalued: "in the second cheapest quintile (Q4) of the S&P 500 on value",
-  fair: "in the middle quintile (Q3) of the S&P 500 on value",
-  overvalued: "in the second most expensive quintile (Q2) of the S&P 500 on value",
-  expensive: "in the most expensive quintile (Q1) of the S&P 500 on value",
-  unrated: "not ranked on value",
+  "deep-value": "Cheapest quintile (Q5) of the S&P 500 on value",
+  undervalued: "Second cheapest quintile (Q4) of the S&P 500 on value",
+  fair: "Middle quintile (Q3) of the S&P 500 on value",
+  overvalued: "Second most expensive quintile (Q2) of the S&P 500 on value",
+  expensive: "Most expensive quintile (Q1) of the S&P 500 on value",
+  unrated: "Not ranked on value",
 }
 
 /** Where the stock's return gap falls across the index. Sits with the ranking. */
@@ -252,11 +255,7 @@ export function StockVerdict({
               : "the models that solve have no required return to compare against."}
           </>
         ) : (
-          <>
-            At {formatSharePrice(stock.price)}, the median of {counted.length} {counted.length === 1 ? "model" : "models"} puts{" "}
-            {stock.ticker}&rsquo;s implied return at {formatPct(rates.implied)} p.a., an alpha of {formatPp(alpha)}{" "}
-            compared with its required return. It&rsquo;s {VALUE_PLACE[band]}.
-          </>
+          `${VALUE_PLACE[band]}.`
         )}
       </p>
         <ConfidenceCallout stock={stock} />
@@ -266,7 +265,7 @@ export function StockVerdict({
             : solved.length > 0
               ? `${solved.length === 1 ? "One model solves" : `${solved.length} models solve`}, but none has a required return: ${lowerFirst(missingReason(stock, solved[0]) ?? "")}.`
               : noModelCause(stock)
-                ? "No reverse-DCF model can be solved: the reasons are listed below."
+                ? "No reverse-DCF model solves; reasons below."
                 : "No reverse-DCF model can be solved at this price."}
         </p>
       </div>
