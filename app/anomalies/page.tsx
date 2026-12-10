@@ -272,7 +272,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     },
     {
       label: "Drift needed vs expected",
-      info: `Median, over setups with a priced trade, of the drift the best trade needs by its sell date to cover costs, against the study's expectation for those days. Need: return against the S&P 500, what the hedged trade earns. Expected: drift against the average reporting stock. For bearish setups a fall counts as positive.`,
+      info: `Median, over setups with a priced trade, of the drift alone the best trade needs by its sell date to cover costs, against the study's expectation for those days. Need: return against the S&P 500, what the hedged trade earns. Expected: drift against the average reporting stock. For bearish setups a fall counts as positive.`,
       value:
         sum.medianNeed === null || sum.medianHave === null ? (
           DASH
@@ -344,7 +344,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             Market-neutral
             <Info title="Market-neutral" side="bottom">
               S&amp;P 500 exposure is assumed hedged, so a rising market neither helps nor hurts and each return is what the drift pays after costs. The hedge
-              is sized at the position&rsquo;s delta times the stock&rsquo;s beta, bullish and bearish alike. Its own cost isn&rsquo;t modelled.
+              is sized at the position&rsquo;s delta times the stock&rsquo;s beta on the index, bullish and bearish alike. Its own cost isn&rsquo;t modelled.
             </Info>
           </span>
           <span className={CHIP}>
@@ -446,18 +446,18 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     />
                     <Th
                       items={[
-                        { label: "Trade", info: "The best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, over nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of mid." },
+                        { label: "Trade", info: "The recommended trade: the best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, over nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of mid." },
                         { label: "Expiry and flags", info: "A credit spread sells the nearer leg and buys a further one. The expiry keeps at least a week of life after the sell date, clear of final-week decay. Chips flag a wide market, assignment risk, an expiry past the next report, or a price moving against the signal." },
                       ]}
                     />
                     <Th
                       items={[
                         { label: "Buy by", info: "The first session after the data\u2019s as-of date. The model prices the trade as bought then, at the estimated fill rather than the full ask." },
-                        { label: "Sell on", info: "The holding period (d = trading days) with the best return per unit of risk: growth per session at the best size for a moderately cautious investor, penalising rare large losses. Never past the session before the next report. No edge: no hold both earns after costs and covers them on drift alone (95% low end)." },
+                        { label: "Sell on", info: "The holding period (d = trading days held) with the best return per unit of risk: growth per session at the best size for a moderately cautious investor, penalising rare large losses. Never past the session before the next report. No edge: no hold both earns after costs and covers them on drift alone (95% low end)." },
                       ]}
                     />
-                    <Th className="text-right" items={[{ label: "Cost", info: `Net amount per share times 100 (one contract), at the estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread against you. A debit is the cost; a credit (shown with cr) is money received.` }]} />
-                    <Th className="text-right" items={[{ label: "Exp. return", title: "Expected return", sort: sortLink("ret"), info: `Average return on capital at risk (debit, or width minus credit) if sold on the sell date. Assumes realised volatility ${formatPct(DEFAULTS.rvRatio, 0)} of the option's implied (single-stock average), unchanged IV, ${SPREAD} of the bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift, market-neutral. A model, not a forecast.` }]} />
+                    <Th className="text-right" items={[{ label: "Cost", info: `Net amount per share times 100, since one contract covers 100 shares, at the estimated fill: each leg at its mid price plus ${SPREAD} of its half-spread against you. A debit is the cost; a credit (shown with cr) is money received.` }]} />
+                    <Th className="text-right" items={[{ label: "Exp. return", title: "Expected return", sort: sortLink("ret"), info: `Average return on capital at risk (debit, or width minus credit) if sold on the sell date. Assumes realised volatility ${formatPct(DEFAULTS.rvRatio, 0)} of the option's implied (single-stock average), unchanged IV, ${SPREAD} of the bid-ask gap paid each way (Muravyev & Pearson 2020), the study's drift as measured, market-neutral on both sides. A model, not a forecast.` }]} />
                     <Th className="text-right" items={[{ label: "Drift needed", sort: sortLink("gap"), info: "The stock's abnormal return against the S&P 500 by the sell date at which drift alone just covers round-trip costs, with the study's expectation for the same days underneath. For bearish setups a fall counts as positive." }]} />
                     <Th className="text-right" items={[{ label: "Chance", title: "Chance of profit", sort: sortLink("pop"), info: "The share of modelled outcomes in which the trade sells for more than it cost." }]} />
                     <Th className="text-right" items={[{ label: "Range", info: "The 10th to 90th percentile of the return on capital at risk: one outcome in ten is worse than the first number, one in ten better than the second." }]} />
@@ -538,7 +538,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
               Earnings drift: open setups against the average path
               <Info title="Open setups against the average path" side="bottom">
                 Lines: average move of the biggest beats and misses after reporting, against the average reporting stock; the shaded zone is the first
-                reaction. Dots: stocks that reported in the last 60 sessions, by days since the report and return so far, same benchmark. Above its line means
+                reaction, the rest the slow drift. Dots: stocks that reported in the last 60 sessions, by days since the report and return so far, same benchmark. Above its line means
                 ahead of the average.
               </Info>
             </PanelTitle>

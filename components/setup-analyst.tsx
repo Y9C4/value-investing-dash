@@ -87,7 +87,7 @@ const COLS: Field[][] = [
   ],
   [
     { key: "ret", label: "Exp. return", info: "Average return on capital at risk at the best holding period, after the bid-ask gap in and out, under the current assumptions.", sort: (c) => c.best.expectedReturn, show: (b) => <span className={tone(b.expectedReturn)}>{formatSignedPct(b.expectedReturn, 1)}</span> },
-    { key: "score", label: "Return/risk", info: "Growth per session at the best position size for a moderately cautious investor (half Kelly), as an equivalent annualised Sharpe ratio. Unlike Sharpe, it penalises a rare large loss, such as a credit spread’s maximum. Trades are ranked by it, and it sets each best hold.", sort: (c) => c.best.score, show: (b) => fixed(sharpeEquivalent(b.score), 2) },
+    { key: "score", label: "Return/risk", info: "Growth per session at the best position size for a moderately cautious investor (half Kelly), as an equivalent annualised Sharpe ratio. Unlike Sharpe, it penalises a rare large loss, such as a credit spread’s maximum. Trades rank by it, and each trade’s best hold maximises it.", sort: (c) => c.best.score, show: (b) => fixed(sharpeEquivalent(b.score), 2) },
   ],
   [
     { key: "pop", label: "Chance", info: "Chance of profit: the share of modelled outcomes in which the trade sells for more than it cost.", sort: (c) => c.best.probProfit, show: (b) => formatPct(b.probProfit, 0) },
@@ -348,7 +348,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
           <span className="flex items-center gap-1">
             Signal notes{notes.length ? "" : ": none"}
             <Info title="Signal notes" side="bottom">
-              A note appears when price has moved against the signal by over half a standard deviation (one-year realised volatility) since the report, or, in the first five days, the first reaction went the other way. Neither changes the verdict: in the 2015-26 study, remaining drift did not depend on drift already seen or the first reaction.
+              A note appears when price has moved against the signal since the report by over half a standard deviation of its usual movement over those days (one-year realised volatility), or, in the first five days, the first reaction went the other way. Neither changes the verdict: in the 2015-26 study, such setups drifted as much afterwards as the rest.
             </Info>
           </span>
           {notes.map((n) => (
@@ -388,7 +388,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
           <Slider
             id="rv-ratio"
             label="Realised / implied vol"
-            info={`Expected realised volatility over the traded option's implied volatility. ${estimatedRvRatio === null ? `Starts at ${formatPct(DEFAULTS.rvRatio, 0)}, the single-stock average: Driessen, Maenhout and Vilkov (2013) find about 0.97 for single names, 0.90 for the S&P 500; Carr and Wu (2009) agree the single-name premium is small. Low-to-moderate confidence.` : `Starts at ${formatPct(clampRvRatio(estimatedRvRatio), 0)}, estimated from this stock's own past reports.`} Lower penalises bought options. Range ${formatPct(RV_RATIO_MIN, 0)} to ${formatPct(RV_RATIO_MAX, 0)}.`}
+            info={`Expected realised volatility relative to the traded option's implied volatility. ${estimatedRvRatio === null ? `Starts at ${formatPct(DEFAULTS.rvRatio, 0)}, the single-stock average: Driessen, Maenhout and Vilkov (2013) find about 0.97 for single names against about 0.90 for the S&P 500; Carr and Wu (2009) agree the single-name premium is small. Low-to-moderate confidence.` : `Starts at ${formatPct(clampRvRatio(estimatedRvRatio), 0)}, estimated from this stock's own past reports.`} Lower penalises bought options. Range ${formatPct(RV_RATIO_MIN, 0)} to ${formatPct(RV_RATIO_MAX, 0)}.`}
             value={rvRatio}
             min={RV_RATIO_MIN}
             max={estimatedRvRatio !== null && estimatedRvRatio > 1 ? RV_RATIO_MAX : 1}
@@ -434,7 +434,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
               <Checkbox id="hedge" checked={hedgeMarket} onChange={(e) => setHedgeMarket(e.target.checked)} />
               <label htmlFor="hedge" className="cursor-pointer">Hedge the market</label>
               <Info title="Hedge the market" side="bottom">
-                Market-neutral by default: you also hold S&amp;P 500 exposure matching the position&rsquo;s delta times the stock&rsquo;s beta, so index moves neither help nor hurt, leaving the drift the study measures. The hedge&rsquo;s own cost isn&rsquo;t modelled. Unchecking adds beta times the equity premium.
+                Both sides are market-neutral by default: the expected return assumes you also hold S&amp;P 500 exposure matching the position&rsquo;s delta times the stock&rsquo;s beta, so index moves neither help nor hurt, leaving the drift against the market, which the study measures. The hedge&rsquo;s own cost isn&rsquo;t modelled. Unchecking adds beta times the equity premium.
               </Info>
             </div>
           </PanelBody>
@@ -621,7 +621,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
         <>
           <Section
             title="Return decomposition by holding period"
-            info="The selected trade’s expected return if sold after each number of trading days, split by driver; the line is the total. Best exit is the hold with the best return per unit of risk, not necessarily the line’s peak. Sources splits by origin; Greeks by buy-date delta, gamma, theta, vega."
+            info="The selected trade’s expected return if sold after each number of trading days, split by driver; the line is the total. Best exit is the hold with the best return per unit of risk, not necessarily the line’s peak. Sources splits by where the money comes from; Greeks by buy-date delta, gamma, theta, vega."
           >
             <Panel>
               <PanelHeader>

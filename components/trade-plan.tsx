@@ -119,7 +119,7 @@ function Ticket({ ticker, cand, r, qty, setup, ivShift }: { ticker: string; cand
           <span className="flex items-center gap-1">
             {LEGGING_WARNING}
             <Info title="Legging risk" side="top">
-              If the broker will not take a spread as one order, legs fill separately. Selling the short leg first leaves a naked option, far riskier than the spread, and a gap can turn a limit loss into a larger one. Buying the long leg first leaves only a defined loss.
+              Without a single spread order, legs fill separately. Selling the short leg first leaves a naked short option until the long leg fills, far riskier than the spread, and a gap in the stock can turn a planned limit loss into a larger one. Buying the long leg first leaves only a defined loss if the second fill never comes.
             </Info>
           </span>
         </p>

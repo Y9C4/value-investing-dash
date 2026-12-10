@@ -39,7 +39,7 @@ export function ChainHeatmap({ quotes, spot, legs, expiry }: { quotes: Quote[]; 
         <PanelTitle>
           Liquidity by strike and expiry
           <Info title="Liquidity by strike and expiry" side="bottom">
-            Contracts within 15% of spot, shaded (log scale) and labelled by open interest. Hatched cells fail a filter (a bid, open interest of at least 100, bid-ask within 15% of mid) and are never traded. Outlined cells are the selected legs; the line marks spot. Hover for the quote and mid-implied volatility.
+            Each cell is a contract within 15% of spot, shaded (log scale) and labelled by open interest. Hatched cells fail a filter (a bid, open interest of at least 100, bid-ask gap within 15% of mid) and are never traded. Outlined cells are the selected legs; the line marks spot. Hover for the quote and mid-implied volatility.
           </Info>
         </PanelTitle>
         <div className="flex flex-wrap items-center gap-3">

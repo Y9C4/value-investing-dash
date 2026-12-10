@@ -57,7 +57,7 @@ export function SmileTerm({ quotes, spot, expiry, nextReport }: { quotes: Quote[
         <PanelTitle>
           Smile and term structure
           <Info title="Smile and term structure" side="bottom">
-            Implied volatility solved from each contract&rsquo;s mid price. Left: by strike for the selected expiry; a steeper left side means a higher price for downside protection. Right: at the strike nearest spot per expiry. Expiries after the next report carry that earnings premium.
+            Implied volatility solved from each contract&rsquo;s mid price. Left: by strike for the selected expiry; a steeper left side means a higher price for downside protection. Right: at the strike nearest spot per expiry. Expiries after the next report span that earnings event and carry its premium.
           </Info>
         </PanelTitle>
         <PanelMeta>next report {fmtDate(nextReport)}</PanelMeta>
