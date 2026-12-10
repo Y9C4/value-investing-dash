@@ -137,7 +137,7 @@ export default async function OverviewPage() {
               <>
                 Rank IC, unseen test
                 <Info title="Unseen test" side="bottom">
-                  The rules were locked, then tested once on {holdout.months} new months ({HOLDOUT_SPAN}). The
+                  The rules were locked, then scored on {holdout.months} later months ({HOLDOUT_SPAN}). The way the models are combined changed after that, so those months have been viewed twice. The
                   signal kept {kept}% of its strength (rank IC {holdout.ic.toFixed(3)}, t ={" "}
                   {holdout.t.toFixed(2)}).
                 </Info>

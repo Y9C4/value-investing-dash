@@ -362,7 +362,7 @@ export default function MethodologyPage() {
           </Exhibit>
 
           <h3>Judgement calls</h3>
-          <p>These have no standard setting. When one of these checks fails, the stock gets no figure.</p>
+          <p>These have no standard setting. A stock that fails one of these checks either gets no figure or is marked Models disagree.</p>
           <ul className="mb-4 divide-y divide-border overflow-clip rounded-lg border border-border bg-card text-sm leading-6 [&>li]:px-4 [&>li]:py-2.5">
             {JUDGEMENT_CALLS.map((j) => <li key={j}>{j}</li>)}
           </ul>
