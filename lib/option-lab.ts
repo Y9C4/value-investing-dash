@@ -34,6 +34,8 @@ export type Assumptions = {
   maxSpreadPct: number
   /** Vol points added to every leg's implied volatility at exit; negative for an earnings IV crush. */
   ivShift: number
+  /** Share of each leg's quoted half-spread paid in and out, clamped to 0.25-1; the quoted spread still drives the liquidity gates. */
+  spreadFraction: number
 }
 
 export const EARNINGS_FLAG = "spans next earnings (estimated)"
@@ -120,7 +122,11 @@ export const RV_RATIO_MIN = 0.85
 export const RV_RATIO_MAX = 1.05
 export const clampRvRatio = (x: number) => Math.min(RV_RATIO_MAX, Math.max(RV_RATIO_MIN, x))
 
-export const DEFAULTS: Assumptions = { rvRatio: 0.97, erp: 0.05, hedgeMarket: false, minOpenInterest: 100, maxSpreadPct: 0.15, ivShift: 0 }
+// A marketable retail order pays about 75% of the quoted half-spread (Muravyev and Pearson 2020).
+export const SPREAD_FRACTION = 0.75
+const clampSpreadFraction = (x: number) => Math.min(1, Math.max(0.25, x))
+
+export const DEFAULTS: Assumptions = { rvRatio: 0.97, erp: 0.05, hedgeMarket: false, minOpenInterest: 100, maxSpreadPct: 0.15, ivShift: 0, spreadFraction: SPREAD_FRACTION }
 const HOLD_GRID = [1, 2, 3, 5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 55, 59]
 const MS_DAY = 86400000
 
@@ -330,13 +336,13 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
   const tau = (expiryDay - exitDay) / 365
 
   let mid = 0
-  let hs = 0
+  let quotedHs = 0
   let maxPct = 0
   let minOI = Infinity
   let assignment = false
   for (const l of legs) {
     mid += (l.qty * (l.bid + l.ask)) / 2
-    hs += (l.ask - l.bid) / 2
+    quotedHs += (l.ask - l.bid) / 2
     maxPct = Math.max(maxPct, (l.ask - l.bid) / ((l.ask + l.bid) / 2))
     minOI = Math.min(minOI, l.openInterest)
     // shortcut: early exercise of a short call before an ex-dividend date is not modelled, add dividends if it matters.
@@ -344,7 +350,8 @@ function evalAt(setup: Setup, legs: Leg[], expiryDay: number, exitDay: number, h
   }
   // The next report is the setup's (Yahoo's calendar, else the last report plus 91 days), so an expiry past it carries a jump premium the model does not price separately.
   const flags = [...(assignment ? ["assignment risk"] : []), ...(maxPct > 0.1 ? ["wide market"] : []), ...(expiryDay > dayOf(setup.nextReport) ? [EARNINGS_FLAG] : [])]
-  // Pay the ask on what we buy and receive the bid on what we sell; negative is a credit.
+  const hs = quotedHs * clampSpreadFraction(A.spreadFraction)
+  // Pay the ask on what we buy and receive the bid on what we sell, less the share of the spread a marketable order saves; negative is a credit.
   const entry = mid + hs
   const width = legs.length > 1 ? Math.abs(legs[0].strike - legs[1].strike) : 0
   const cap = entry < 0 ? width + entry : entry

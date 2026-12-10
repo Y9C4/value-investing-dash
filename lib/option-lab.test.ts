@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { ANNUALISE, DEFAULTS, EARNINGS_FLAG, RV_RATIO_MAX, RV_RATIO_MIN, addSessions, breakEvenDrift, bsPrice, cautiousReturn, clampRvRatio, evaluate, growthPerSession, hasEdge, holdCurve, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
+import { ANNUALISE, DEFAULTS, EARNINGS_FLAG, RV_RATIO_MAX, RV_RATIO_MIN, SPREAD_FRACTION, addSessions, breakEvenDrift, bsPrice, cautiousReturn, clampRvRatio, evaluate, growthPerSession, hasEdge, holdCurve, pickRecommended, search, sharpeEquivalent } from "./option-lab.ts"
 import type { Leg, OptType, Quote, Setup } from "./option-lab.ts"
 
 const SPOT = 100
@@ -250,7 +250,7 @@ test("search builds every structure for each side from a two-sided chain", () =>
 test("a credit spread's capital at risk is width minus credit and its return is on that capital", () => {
   const expiry = "2027-03-19"
   const legs = [leg("P", 100, -1, expiry, 0.3, 0.05), leg("P", 90, 1, expiry, 0.3, 0.05)]
-  const r = evaluate(setup(), legs, expiry, 10)
+  const r = evaluate(setup(), legs, expiry, 10, { spreadFraction: 1 })
   const credit = legs[0].bid - legs[1].ask
   assert.ok(r.entryCost < 0 && Math.abs(r.entryCost + credit) < 1e-12)
   assert.ok(Math.abs(r.capitalAtRisk - (10 - credit)) < 1e-12)
@@ -261,6 +261,27 @@ test("a credit spread's capital at risk is width minus credit and its return is 
   const debit = evaluate(setup(), [leg("C", 100, 1, expiry), leg("C", 110, -1, expiry)], expiry, 10)
   assert.ok(Math.abs((debit.maxGain ?? NaN) - (10 - debit.capitalAtRisk)) < 1e-12 && debit.capitalAtRisk === debit.entryCost)
   assert.equal(evaluate(setup(), [leg("C", 100, 1, expiry)], expiry, 10).maxGain, null)
+})
+
+test("the spread fraction scales the half-spread paid in and out, and leaves the quoted-spread gates alone", () => {
+  const expiry = "2027-03-19"
+  const legs = [leg("C", 100, 1, expiry, 0.3, 0.1), leg("C", 110, -1, expiry, 0.3, 0.05)]
+  const at = (spreadFraction?: number) => evaluate(setup(), legs, expiry, 10, spreadFraction === undefined ? {} : { spreadFraction })
+  const [full, paid, byDefault] = [at(1), at(0.75), at()]
+  const hs = 0.15
+  assert.equal(SPREAD_FRACTION, 0.75)
+  assert.equal(DEFAULTS.spreadFraction, SPREAD_FRACTION)
+  assert.ok(Math.abs(full.entryCost - (full.mid + hs)) < 1e-12 && Math.abs(full.parts.costs + 2 * hs) < 1e-12)
+  assert.ok(Math.abs(paid.entryCost - (paid.mid + 0.75 * hs)) < 1e-12)
+  assert.ok(Math.abs(paid.parts.costs - 0.75 * full.parts.costs) < 1e-12)
+  assert.ok(Math.abs(paid.net - (full.net + 2 * 0.25 * hs)) < 1e-9)
+  assert.ok(paid.expectedReturn > full.expectedReturn)
+  assert.deepEqual(byDefault.entryCost, paid.entryCost)
+  assert.deepEqual([paid.flags, paid.liquidity], [full.flags, full.liquidity])
+  assert.equal(at(0.1).entryCost, at(0.25).entryCost)
+  assert.equal(at(3).entryCost, full.entryCost)
+  const wide = [leg("C", 100, 1, expiry, 0.3, 1)]
+  assert.ok(evaluate(setup(), wide, expiry, 5, { spreadFraction: 0.25 }).flags.includes("wide market"))
 })
 
 test("flags: short leg in the money and wide markets", () => {

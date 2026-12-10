@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { breakEvenDrift, bsPrice, evaluate } from "./option-lab.ts"
-import { assumptionsOf, chooseTrades, latestRun, legsLabel, toEngine, toTodaySetup } from "./drift-setups.ts"
+import { assumptionsOf, chooseTrades, DRIFT_RETENTION, latestRun, legsLabel, toEngine, toTodaySetup } from "./drift-setups.ts"
 
 const point = (decile: number, day: number, car: number, events = 1) => ({ decile, day, car, events })
 const curve = [
@@ -30,6 +30,17 @@ test("bull uses deciles 9-10 weighted by events, indexed by day, filling a day w
   assert.ok(Math.abs(setup.curve[1] - 0.015) < 1e-12)
   assert.equal(setup.curve[2], setup.curve[1])
   assert.equal(setup.curve[3], 0.05)
+})
+
+test("the study's drift after the current day is cut to 74%, about that day, and its standard error is left raw", () => {
+  assert.equal(DRIFT_RETENTION, 0.74)
+  const driftSe = [null, null, 0.01, 0.02]
+  const { setup } = toEngine({ ...row, days_elapsed: 1, drift_se: driftSe }, curve)!
+  assert.deepEqual(setup.curve.slice(0, 3), [0, 0.015, 0.015])
+  assert.ok(Math.abs(setup.curve[3] - (0.015 + 0.74 * (0.05 - 0.015))) < 1e-12)
+  assert.deepEqual(setup.driftSe, driftSe)
+  const fromStart = toEngine({ ...row, days_elapsed: 0 }, curve)!.setup.curve
+  assert.deepEqual(fromStart.map((v) => +v.toFixed(12)), [0, 0.74 * 0.015, 0.74 * 0.015, 0.74 * 0.05].map((v) => +v.toFixed(12)))
 })
 
 test("bear uses deciles 1-2 and the row's own fields", () => {
@@ -95,6 +106,16 @@ test("the row's drift standard errors reach the engine and each choice carries i
 test("the stock's beta goes to the engine, and a missing one stays null", () => {
   assert.equal(toEngine({ ...row, beta: 1.4 }, curve)!.setup.beta, 1.4)
   assert.equal(toEngine({ ...row, beta: undefined }, curve)!.setup.beta, null)
+})
+
+test("both sides are priced market-neutral, so a bull row needs no beta", () => {
+  const long = [...curve, ...Array.from({ length: 60 }, (_, d) => point(10, d + 2, 0.001 * d, 100))]
+  assert.equal(assumptionsOf(row).hedgeMarket, true)
+  assert.equal(assumptionsOf({ ...row, side: "bear" }).hedgeMarket, true)
+  const pick = chooseTrades({ ...row, days_elapsed: 1, beta: null }, long)?.any
+  assert.ok(pick && typeof pick === "object" && Number.isFinite(pick.best.expectedReturn))
+  const withBeta = chooseTrades({ ...row, days_elapsed: 1, beta: 2 }, long)?.any
+  assert.ok(withBeta && typeof withBeta === "object" && withBeta.best.expectedReturn === pick.best.expectedReturn)
 })
 
 test("chooseTrades prices with the stock's own vol ratio, and with the default when it has none", () => {

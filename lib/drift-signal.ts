@@ -42,7 +42,7 @@ export function assessSignal(s: {
   if (typeof s.reaction === "number" && s.daysElapsed <= REACTION_DAYS && (bull ? s.reaction < 0 : s.reaction > 0)) {
     warnings.push({
       label: "first reaction went the other way",
-      detail: "The stock's move around the report was opposite to its earnings surprise, which makes drift less likely.",
+      detail: "The stock moved the opposite way from its earnings surprise around the report. In this study such setups drifted about as much as the rest, so treat it as a note rather than a reason to skip.",
     })
   }
   return { status: reason ? "contradicted" : "ok", z, warnings, reason }

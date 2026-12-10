@@ -4,6 +4,9 @@ import { breakEvenDrift, bsPrice, cautiousReturn, DEFAULTS, EARNINGS_FLAG, kindO
 
 const DEFAULT_RATE = 0.04
 
+// The in-house drift curve is an in-sample estimate; McLean and Pontiff (2016) put the selection-bias share of such effects at about 26%.
+export const DRIFT_RETENTION = 0.74
+
 /** The side's pooled mean CAR indexed so curve[d] is day d (0..60); a day with no events carries the previous value. */
 function curveOf(rows: DriftCurvePoint[], bull: boolean): number[] {
   const out: number[] = []
@@ -31,7 +34,7 @@ function impliedVol(type: OptType, S: number, K: number, r: number, tau: number,
   return (a + b) / 2
 }
 
-/** The engine's inputs for a stored setup, or null when it has no usable chain, price or drift curve. */
+/** The engine's inputs for a stored setup, or null when it has no usable chain, price or drift curve. Drift after the current day is cut to DRIFT_RETENTION of the study's; its standard error stays raw. */
 export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
   const curve = curveOf(curveRows, row.side === "bull")
   const rate = row.rate ?? DEFAULT_RATE
@@ -43,6 +46,7 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
     return iv === null ? [] : [{ expiry, type, strike, bid, ask, iv, openInterest: openInterest ?? 0, volume: volume ?? 0 }]
   })
   if (!row.spot || !quotes.length || curve.length < 2) return null
+  const c0 = curve[row.days_elapsed]
   return {
     setup: {
       spot: row.spot,
@@ -51,7 +55,7 @@ export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup
       nextReport: row.next_report,
       daysElapsed: row.days_elapsed,
       side: row.side,
-      curve,
+      curve: curve.map((v, d) => (d > row.days_elapsed ? c0 + DRIFT_RETENTION * (v - c0) : v)),
       driftSe: row.drift_se,
       beta: row.beta ?? null,
     },
@@ -92,7 +96,7 @@ export type Choice = {
   cautiousReturn: number | null
   /** The abnormal return to the exit at which expected return is zero; null outside ±50%. */
   breakEven: number | null
-  /** The study's expected abnormal return over that span, and its standard error if known. */
+  /** The study's expected abnormal return over that span (after the DRIFT_RETENTION cut), and its raw standard error if known. */
   studyDrift: number
   driftSe: number | null
 }
@@ -101,8 +105,8 @@ export type Choice = {
 export type NoTrade = "thin quotes" | "assignment risk"
 export type Slot = Choice | NoTrade
 
-/** Engine assumptions for a stored setup: bears hedged, the stock's vol ratio else the single-name default. */
-export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: row.side === "bear", rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
+/** Engine assumptions for a stored setup: market-neutral on both sides, the stock's vol ratio else the single-name default. */
+export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: true, rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
 
 /** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
 export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Slot> | null {

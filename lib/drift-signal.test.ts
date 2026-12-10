@@ -46,6 +46,7 @@ test("a reaction opposite to the surprise warns only in the first five days", ()
   assert.deepEqual(warn(bull(0, { daysElapsed: 5, reaction: 0.02 })), [])
   assert.deepEqual(warn(bear(0, { daysElapsed: 5, reaction: -0.02 })), [])
   assert.deepEqual(warn(bull(0, { daysElapsed: 6, reaction: -0.02 })), [])
+  assert.match(bull(0, { daysElapsed: 5, reaction: -0.02 }).warnings[0].detail, /drifted about as much as the rest, so treat it as a note rather than a reason to skip\.$/)
 })
 
 test("zero, negative or NaN vol, day 0 and a missing drift veto nothing and do not throw", () => {
