@@ -134,7 +134,7 @@ function dayOf(iso: string): number {
   return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / MS_DAY
 }
 
-const Z90 = 1.2815515655446004
+export const Z90 = 1.2815515655446004
 // One-sided 97.5%: the cautious end of a 95% interval.
 const Z_CAUTIOUS = 1.959963984540054
 
@@ -210,7 +210,7 @@ function cdfE(x: number, e: number): number {
   return x > 0 ? 1 - c : c
 }
 
-const cdf = (x: number) => (Math.abs(x) > 37 ? (x > 0 ? 1 : 0) : cdfE(x, Math.exp(-x * x / 2)))
+export const cdf = (x: number) => (Math.abs(x) > 37 ? (x > 0 ? 1 : 0) : cdfE(x, Math.exp(-x * x / 2)))
 
 // shortcut: Black-Scholes for the position we sell; American puts are worth slightly more, use a tree if it matters.
 export function bsPrice(type: OptType, S: number, K: number, r: number, sigma: number, tau: number): number {

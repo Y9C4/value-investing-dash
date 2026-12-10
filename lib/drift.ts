@@ -1,7 +1,8 @@
 import { unstable_cache } from "next/cache"
 
+import { toSignalSetup, withVol, type AnomalyId, type AnomalySignal, type SignalSetup } from "@/lib/anomaly-signals"
 import { toTodaySetup, type TodaySetup } from "@/lib/drift-setups"
-import { selectRows } from "@/lib/supabase"
+import { selectAllRows, selectRows } from "@/lib/supabase"
 import { REVALIDATE_SECONDS, VALUATIONS_CACHE_TAG } from "@/lib/universe"
 
 /** Mean cumulative abnormal return (a fraction) of one surprise decile, `day` trading days from the report. */
@@ -139,10 +140,33 @@ async function readToday(): Promise<TodaySetup[]> {
 // unstable_cache rejects revalidate: 0, which is the development setting.
 const cachedToday = REVALIDATE_SECONDS === 0
   ? readToday
-  : unstable_cache(readToday, ["drift-today", "v4"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
+  : unstable_cache(readToday, ["drift-today", "v5"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
 
 /** Empty when Supabase is unconfigured or unreachable; cached for REVALIDATE_SECONDS otherwise. */
 export const loadTodaySetups = () => cachedToday().catch((): TodaySetup[] => [])
+
+/** Empty when Supabase is unconfigured or the `drift_signals` view is missing or empty; `fresh` skips the data cache. */
+export async function loadSignalRows(anomaly: AnomalyId, ticker?: string, fresh?: boolean): Promise<AnomalySignal[]> {
+  const filter = `&anomaly=eq.${encodeURIComponent(anomaly)}${ticker ? `&ticker=eq.${encodeURIComponent(ticker)}` : ""}`
+  return (await selectAllRows<AnomalySignal>("drift_signals", `select=*&order=ticker,event_date.desc${filter}`, cacheFor(fresh))) ?? []
+}
+
+// As readToday: throw on an empty read, and keep the raw bodies out of the data cache.
+async function readSignals(anomaly: AnomalyId): Promise<SignalSetup[]> {
+  const rows = await loadSignalRows(anomaly, undefined, true)
+  if (!rows.length) throw new Error("no signals")
+  return rows.map((row) => toSignalSetup(row))
+}
+// shortcut: about 3.3KB a row, so past some 600 rows the list tops 2MB; split it if one grows.
+const cachedSignals = REVALIDATE_SECONDS === 0
+  ? readSignals
+  : unstable_cache(readSignals, ["drift-signals", "v1"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
+
+/** As loadTodaySetups, for one anomaly; `volOf` ranges the share trades of stocks without quotes. */
+export async function loadSignalSetups(anomaly: AnomalyId, volOf?: (ticker: string) => number | null | undefined): Promise<SignalSetup[]> {
+  const setups = await cachedSignals(anomaly).catch((): SignalSetup[] => [])
+  return volOf ? setups.map((s) => withVol(s, volOf(s.signal.ticker))) : setups
+}
 
 /** When the newest snapshot run wrote: setups older than this were not refreshed by it. Null when there are none. */
 export async function loadLatestRun(): Promise<string | null> {

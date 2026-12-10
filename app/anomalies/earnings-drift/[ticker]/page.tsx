@@ -37,7 +37,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
   if (!setup && universe && !universe.stocks.some((s) => s.ticker === symbol)) notFound()
   const stale = setup && setup.fetched_at !== latest
   const candles = setup ? await readStoredCloses(symbol) : null
-  const input = setup && study ? toEngine(setup, study.curve) : null
+  const input = setup && study ? toEngine(setup, expectedCurve(study.curve, setup.side === "bull")) : null
   const signal =
     setup &&
     assessSignal({

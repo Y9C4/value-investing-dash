@@ -1,6 +1,7 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { neutralPath } from "./drift-paths.ts"
 import { breakEvenDrift, bsPrice, cautiousDriftReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { shareTrade, type ShareInput, type ShareTrade } from "./shares.ts"
 
 const DEFAULT_RATE = 0.04
 
@@ -31,9 +32,13 @@ function impliedVol(type: OptType, S: number, K: number, r: number, tau: number,
   return (a + b) / 2
 }
 
+/** The columns the engine reads, shared by earnings-drift setups and anomaly signals. */
+export type EngineRow = Pick<DriftSetup, "side" | "days_elapsed" | "entry_date" | "next_report" | "spot" | "rate" | "chain" | "drift_se" | "beta" | "rv_ratio">
+
+type Engine = { setup: Setup; quotes: Quote[] }
+
 /** Engine inputs for a stored setup, or null without a chain, price or curve. */
-export function toEngine(row: DriftSetup, curveRows: DriftCurvePoint[]): { setup: Setup; quotes: Quote[] } | null {
-  const curve = expectedCurve(curveRows, row.side === "bull")
+export function toEngine(row: EngineRow, curve: number[]): Engine | null {
   const rate = row.rate ?? DEFAULT_RATE
   const entry = Date.parse(row.entry_date)
   // Yahoo's own IV disagrees with the quoted mid by about 10%, which would show up as phantom profit or loss; re-derive it from the mid.
@@ -102,11 +107,10 @@ export type NoTrade = "thin quotes" | "assignment risk"
 export type Slot = Choice | NoTrade
 
 /** Engine assumptions for a stored setup: market-neutral, with its own vol ratio if known. */
-export const assumptionsOf = (row: DriftSetup) => ({ hedgeMarket: true, rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
+export const assumptionsOf = (row: EngineRow) => ({ hedgeMarket: true, rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
 
 /** The recommended trade per trade kind, or null when the setup has no usable chain. Small enough to cache across requests. */
-export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Record<TradeKind, Slot> | null {
-  const input = toEngine(row, curveRows)
+export function chooseTrades(row: EngineRow, curve: number[], input = toEngine(row, curve)): Record<TradeKind, Slot> | null {
   if (!input) return null
   const assumptions = assumptionsOf(row)
   const { candidates } = search(input.setup, input.quotes, assumptions)
@@ -130,11 +134,29 @@ export function chooseTrades(row: DriftSetup, curveRows: DriftCurvePoint[]): Rec
   ) as Record<TradeKind, Slot>
 }
 
-/** The Today list entry: a setup without its chain, with each kind's recommended trade; raw rows top Next's 2MB cache limit. */
-export type TodaySetup = { setup: Omit<DriftSetup, "chain" | "drift_se">; choices: Record<TradeKind, Slot> | null }
+/** Both trades for a row; the share trade takes the quotes' at-the-money volatility, else `vol`. */
+export function tradesOf(row: EngineRow, curve: number[], { vol, ...share }: Pick<ShareInput, "horizon" | "vol" | "throughReport" | "heavilyShorted">) {
+  const input = toEngine(row, curve)
+  return {
+    choices: chooseTrades(row, curve, input),
+    shares: shareTrade({
+      ...share,
+      side: row.side,
+      daysElapsed: row.days_elapsed,
+      entryDate: row.entry_date,
+      nextReport: row.next_report,
+      curve,
+      driftSe: row.drift_se,
+      vol: (input && atmIv(input.setup.spot, input.quotes)) ?? vol,
+    }),
+  }
+}
 
-export const toTodaySetup = (row: DriftSetup, curve: DriftCurvePoint[]): TodaySetup => {
+/** The Today list entry: a setup without its chain, with its trades; raw rows top Next's 2MB cache limit. */
+export type TodaySetup = { setup: Omit<DriftSetup, "chain" | "drift_se">; choices: Record<TradeKind, Slot> | null; shares: ShareTrade | null }
+
+export const toTodaySetup = (row: DriftSetup, curveRows: DriftCurvePoint[]): TodaySetup => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { chain, drift_se, ...setup } = row
-  return { setup, choices: chooseTrades(row, curve) }
+  return { setup, ...tradesOf(row, expectedCurve(curveRows, row.side === "bull"), { horizon: 60 }) }
 }
