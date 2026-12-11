@@ -16,7 +16,7 @@ const verdictText = (verdict: ReturnType<typeof shareVerdict>, side: Side) =>
   })[verdict]
 
 /** The hedged share trade beside an option analysis; `basis` says where the expected return comes from. */
-export function SharePanel({ side, shares, beta, basis }: { side: Side; shares: ShareTrade | null; beta: number | null; basis: string }) {
+export function SharePanel({ side, shares, beta, basis, exitLabel = "Exit" }: { side: Side; shares: ShareTrade | null; beta: number | null; basis: string; exitLabel?: string }) {
   const bull = side === "bull"
   const verdict = shares && shareVerdict(shares)
   const status = "rounded-md px-3 py-2 text-sm"
@@ -41,7 +41,7 @@ export function SharePanel({ side, shares, beta, basis }: { side: Side; shares: 
             <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 xl:grid-cols-2">
               <Stat label="Position" value={bull ? "Long stock" : "Short stock"} />
               <Stat label="Index hedge" value={`${bull ? "Short" : "Long"} ${beta === null ? "" : `${beta.toFixed(2)}× `}S&P 500`} />
-              <Stat label="Exit" value={`${fmtDate(shares.exitDate)} · ${daysLabel(shares.h)}`} />
+              <Stat label={exitLabel} value={`${fmtDate(shares.exitDate)} · ${daysLabel(shares.h)}`} />
               <Stat label="Expected return, net of costs" value={formatSignedPct(shares.expectedReturn, 2)} />
               <Stat
                 label={<>Lower bound, net of costs<Info title="Lower bound" side="bottom">Takes the drift at the low end of its 95% range.</Info></>}

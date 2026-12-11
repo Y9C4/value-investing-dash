@@ -192,7 +192,8 @@ export async function loadSignalRows(anomaly: AnomalyId, ticker?: string, fresh?
 }
 
 // As readToday: throw on an empty read, and keep the raw bodies out of the data cache.
-async function readSignals(anomaly: AnomalyId): Promise<SignalSetup[]> {
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the stamp only keys the cache
+async function readSignals(anomaly: AnomalyId, stamp: string): Promise<SignalSetup[]> {
   const rows = await loadSignalRows(anomaly, undefined, true)
   if (!rows.length) throw new Error("no signals")
   return rows.map((row) => toSignalSetup(row))
@@ -200,11 +201,14 @@ async function readSignals(anomaly: AnomalyId): Promise<SignalSetup[]> {
 // shortcut: about 3.3KB a row, so past some 600 rows the list tops 2MB; split it if one grows.
 const cachedSignals = REVALIDATE_SECONDS === 0
   ? readSignals
-  : unstable_cache(readSignals, ["drift-signals", "v1"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
+  : unstable_cache(readSignals, ["drift-signals", "v2"], { revalidate: 86400, tags: [VALUATIONS_CACHE_TAG] })
 
 /** As loadTodaySetups, for one anomaly; `volOf` ranges the share trades of stocks without quotes. */
 export async function loadSignalSetups(anomaly: AnomalyId, volOf?: (ticker: string) => number | null | undefined): Promise<SignalSetup[]> {
-  const setups = await cachedSignals(anomaly).catch((): SignalSetup[] => [])
+  // An anomaly is rewritten as a whole, so its newest fetched_at changes whenever any row does.
+  const run = await selectRows<{ fetched_at: string }>("drift_signals", `select=fetched_at&anomaly=eq.${encodeURIComponent(anomaly)}&order=fetched_at.desc&limit=1`, next)
+  if (!run?.length) return []
+  const setups = await cachedSignals(anomaly, run[0].fetched_at).catch((): SignalSetup[] => [])
   return volOf ? setups.map((s) => withVol(s, volOf(s.signal.ticker))) : setups
 }
 

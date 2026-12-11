@@ -478,6 +478,9 @@ function validHolds(setup: Setup, expiryDay: number): { h: number; exitDay: numb
   return out
 }
 
+/** False when no hold ends before the next report, whatever the expiry. */
+export const hasHold = (setup: Setup) => validHolds(setup, dayOf(setup.nextReport) + 60).length > 0
+
 function buildCurve(setup: Setup, legs: Leg[], expiryDay: number, holds: { h: number; exitDay: number }[], A: Assumptions): Result[] {
   const greeks = structureGreeks(setup.spot, setup.rate, legs, (expiryDay - dayOf(setup.entryDate)) / 365)
   const out = holds.map(({ h, exitDay }) => evalAt(setup, legs, expiryDay, exitDay, h, A, greeks))

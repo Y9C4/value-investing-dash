@@ -35,6 +35,7 @@ export const RESEARCH: Record<AnomalyId, Research> = {
       "An expected date is used only when last year's report was 300 to 430 days earlier. Reports made before entry, or in the session after it, are left out.",
     assessment: [
       "The original study kept only on-time reporters. Nobody knows at entry which reports will be late, so that result used hindsight.",
+      "Excluding late reporters was a revision made at review, after the pre-registered test.",
       "There is no run-up before the report. The return accrues on the report day and the day after, so the position has to be held through the report.",
       "The effect is little larger than the cost of trading it.",
       "Shares only: options cannot be priced across the report.",
@@ -141,6 +142,15 @@ export function describeRow(r: StudyResult, study: Research): { label: string; d
 }
 
 export const direction = (value: number, predicted: 1 | -1) => (value * predicted > 0 ? "as claimed" : "against the claim")
+
+/** The primary test in words; null without its row. */
+export function headline(rows: StudyResult[], study: Research): { lead: string; text: string; row: StudyResult } | null {
+  const row = rows.find((r) => r.hypothesis === study.primary)
+  if (!row) return null
+  const hindsight = rows.some((r) => r.hypothesis === study.asRun && r.verdict === "pass")
+  const lead = row.verdict === "pass" ? "Passes the test." : hindsight ? "Passes only with hindsight." : "Does not hold up."
+  return { lead, text: `${hindsight ? "The tradeable version fails. " : ""}${reading(row, study.predicted)}`, row }
+}
 
 /** Why the headline test passed or failed. */
 export function reading(r: Pick<StudyResult, "value" | "t_stat" | "verdict">, predicted: 1 | -1): string {

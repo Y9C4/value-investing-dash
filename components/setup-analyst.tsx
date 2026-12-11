@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { daysLabel, FLAG_INFO, legsLabel } from "@/lib/drift-setups"
 import type { Signal } from "@/lib/drift-signal"
 import { DASH, formatPct, formatSignedPct } from "@/lib/format"
-import { breakEvenDrift, cautiousDriftReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, SPREAD_FRACTION, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
+import { breakEvenDrift, cautiousDriftReturn, clampRvRatio, DEFAULTS, EARNINGS_FLAG, hasEdge, hasHold, kindOf, pickRecommended, RV_RATIO_MAX, RV_RATIO_MIN, search, sharpeEquivalent, SPREAD_FRACTION, type Candidate, type Quote, type Result, type Setup } from "@/lib/option-lab"
 import { cn } from "@/lib/utils"
 
 const KINDS = [
@@ -175,7 +175,10 @@ function Section({ title, info, meta, defaultOpen = false, children }: { title: 
   )
 }
 
-export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, chart, shares }: { ticker: string; setup: Setup; quotes: Quote[]; estimatedRvRatio: number | null; signal: Signal; chart: React.ReactNode; shares: React.ReactNode }) {
+/** `anomaly` marks one other than earnings drift: its evidence is shown by the page, and no trade is called recommended. */
+export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, chart, shares, anomaly }: { ticker: string; setup: Setup; quotes: Quote[]; estimatedRvRatio: number | null; signal: Signal; chart: React.ReactNode; shares: React.ReactNode; anomaly?: boolean }) {
+  const verdictWord = anomaly ? "Passes the cost test" : "Recommended"
+  const pickWord = anomaly ? "top-ranked" : "recommended"
   const [rvRatio, setRvRatio] = useState(clampRvRatio(estimatedRvRatio ?? DEFAULTS.rvRatio))
   const [erp, setErp] = useState(DEFAULTS.erp)
   const [hedgeMarket, setHedgeMarket] = useState(true)
@@ -254,8 +257,10 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
   const setSortKey = (k: string) =>
     setSort((s) => (s.key === k ? { key: k, dir: s.dir === 1 ? -1 : 1 } : { key: k, dir: TEXT_SORTS.includes(k) ? 1 : -1 }))
 
-  const status = !rec ? "No tradable trade" : edge ? "Recommended" : "No edge"
-  const statusLine = !list.length
+  const status = !rec ? "No tradable trade" : edge ? verdictWord : "No edge"
+  const statusLine = !hasHold(setup)
+    ? "No holding period is left before the next earnings report."
+    : !list.length
     ? `No ${kind === "any" ? "option" : kindText.trim()} for ${ticker} passes the liquidity filters.`
     : !rec
       ? `Every ${kindText}candidate fails liquidity or carries assignment risk.`
@@ -282,7 +287,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
         <PanelTitle>
           Options verdict
           <Info title="How the verdict is set" side="bottom">
-            Recommended: the best return per unit of risk among liquid trades with no assignment risk, if it earns above zero after costs and its drift alone, at the low end of its 95% range, still covers the round-trip costs.
+            {verdictWord}: the best return per unit of risk among liquid trades with no assignment risk, if it earns above zero after costs and its drift alone, at the low end of its 95% range, still covers the round-trip costs.
           </Info>
         </PanelTitle>
         <PanelMeta>per contract</PanelMeta>
@@ -320,7 +325,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
           <div className="flex flex-col gap-3 border-t border-border pt-3">
             <div>
               <p className="text-xs text-muted-foreground">
-                {!isRec ? "Selected trade" : edge ? "Recommended trade" : "Best tradable trade, for reference"}
+                {!isRec ? "Selected trade" : edge ? (anomaly ? "Top-ranked trade" : "Recommended trade") : "Best tradable trade, for reference"}
                 {selTag && ` · ${selTag}`}
               </p>
               <p className="text-base font-semibold">{legsLabel(sel.cand.legs)}</p>
@@ -344,13 +349,16 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
           </div>
         )}
 
+        {(!anomaly || notes.length > 0) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1">
-            Signal notes{notes.length ? "" : ": none"}
-            <Info title="Signal notes" side="bottom">
-              A note appears when price has moved against the signal since the report by over half a standard deviation of its usual movement over those days (one-year realised volatility), or, in the first five days, the first reaction went the other way. Neither changes the verdict: in the 2015-26 study, such setups drifted as much afterwards as the rest.
-            </Info>
-          </span>
+          {!anomaly && (
+            <span className="flex items-center gap-1">
+              Signal notes{notes.length ? "" : ": none"}
+              <Info title="Signal notes" side="bottom">
+                A note appears when price has moved against the signal since the report by over half a standard deviation of its usual movement over those days (one-year realised volatility), or, in the first five days, the first reaction went the other way. Neither changes the verdict: in the 2015-26 study, such setups drifted as much afterwards as the rest.
+              </Info>
+            </span>
+          )}
           {notes.map((n) => (
             <span key={n.label} className="flex items-center gap-1">
               <Chip>{n.label}</Chip>
@@ -358,6 +366,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
             </span>
           ))}
         </div>
+        )}
       </PanelBody>
     </Panel>
   )
@@ -366,12 +375,14 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
     <div className="flex min-w-0 flex-col gap-4 print:gap-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Segmented label="Trade" value={kind} options={KINDS} onChange={setKind} />
-        <span className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
-          Large-company evidence: contested
-          <Info title="Large-company evidence" side="bottom">
-            Whether post-earnings drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists.
-          </Info>
-        </span>
+        {!anomaly && (
+          <span className="flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
+            Large-company evidence: contested
+            <Info title="Large-company evidence" side="bottom">
+              Whether post-earnings drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists.
+            </Info>
+          </span>
+        )}
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[3fr_2fr] xl:items-start">
@@ -502,7 +513,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
         <>
           <Section
             title="Strategy comparison"
-            info="Each structure, expiry and strike choice at its best holding period. Click a header to sort and a row to inspect it. The shaded row is the recommended trade (criteria under Options verdict)."
+            info="Each structure, expiry and strike choice at its best holding period. Click a header to sort and a row to inspect it. The shaded row is the top-ranked trade that passes the filters (criteria under Options verdict)."
             meta={`${Math.min(rows.length, showAll ? rows.length : TOP)} of ${rows.length} trades · per contract`}
           >
             <Panel>
@@ -538,7 +549,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                           </button>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                             <span>{c.structure} · {fmtDate(c.expiry)}</span>
-                            {c.recommended && <span className="rounded border border-primary px-1 text-[10px] text-primary">recommended</span>}
+                            {c.recommended && <span className="rounded border border-primary px-1 text-[10px] text-primary">{pickWord}</span>}
                             {b.flags.length > 0 && <Flags flags={b.flags} />}
                           </div>
                         </TableCell>
@@ -692,7 +703,7 @@ export function SetupAnalyst({ ticker, setup, quotes, estimatedRvRatio, signal, 
                         aria-hidden="true"
                       />
                       {p.label}
-                      <Info title={p.label} side="bottom">{PART_INFO[p.key as keyof typeof PART_INFO]}</Info>
+                      <Info title={p.label} side="bottom">{anomaly && p.key === "drift" ? "What the study's average return after the signal adds to the position's value." : PART_INFO[p.key as keyof typeof PART_INFO]}</Info>
                     </span>
                   ))}
                   <span className="flex items-center gap-1.5">

@@ -130,7 +130,7 @@ export default async function DriftSetupPage({ params }: PageProps<"/anomalies/e
           <div className="grid gap-4 xl:grid-cols-[3fr_2fr] xl:items-start [&>:only-child]:xl:col-span-2">
             <Panel>
               <PanelHeader>
-                <PanelTitle>Options verdict</PanelTitle>
+                <PanelTitle>{setup ? "Options verdict" : "No open setup"}</PanelTitle>
               </PanelHeader>
               <PanelBody>
                 <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground first-letter:uppercase">

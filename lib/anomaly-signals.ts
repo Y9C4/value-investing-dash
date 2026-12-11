@@ -44,6 +44,12 @@ export function toSignalSetup(row: AnomalySignal, vol?: number | null): SignalSe
   }
 }
 
+/** The row a per-stock page shows from one stock's rows, newest event first. */
+export function pickSignal<T extends { side: string; event_date: string }>(rows: T[], side?: unknown, event?: unknown): T | undefined {
+  const mine = rows.filter((r) => r.side === side)
+  return mine.find((r) => r.event_date === event) ?? mine[0] ?? rows[0]
+}
+
 /** `toSignalSetup`'s `vol` for an already built setup, such as a cached one. */
 export function withVol(s: SignalSetup, vol: number | null | undefined): SignalSetup {
   if (!s.shares || s.shares.probProfit !== null) return s

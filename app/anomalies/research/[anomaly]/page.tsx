@@ -8,7 +8,7 @@ import { TStat } from "@/components/t-stat"
 import { Panel, PanelBody, PanelHeader, PanelMeta, PanelTitle } from "@/components/ui/panel"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ANOMALIES } from "@/lib/anomalies"
-import { describeRow, direction, reading, RESEARCH } from "@/lib/anomaly-research"
+import { describeRow, direction, headline, RESEARCH } from "@/lib/anomaly-research"
 import type { AnomalyId } from "@/lib/anomaly-signals"
 import { DASH, formatPct } from "@/lib/format"
 import { BORROW, BORROW_HEAVY, ROUND_TRIP } from "@/lib/shares"
@@ -42,8 +42,7 @@ export default async function AnomalyStudyPage({ params }: Props) {
   const { anomaly, study } = find((await params).anomaly)
   const { results, curves } = await loadStudies()
   const rows = results.filter((r) => r.study === anomaly.id)
-  const headline = rows.find((r) => r.hypothesis === study.primary)
-  const asRun = rows.find((r) => r.hypothesis === study.asRun)
+  const primary = headline(rows, study)
   const paths = studyPaths(curves[anomaly.id] ?? []).map((p) => {
     const dashed = study.chart.bearish.includes(p.key)
     return { ...p, dashed, label: `${p.label} · ${dashed ? "bearish" : "bullish"}` }
@@ -74,13 +73,9 @@ export default async function AnomalyStudyPage({ params }: Props) {
         <p className="text-sm leading-relaxed">
           <span className="font-medium">Claim:</span> {anomaly.blurb}
         </p>
-        {headline && (
+        {primary && (
           <p className="text-sm leading-relaxed">
-            <span className="font-medium">
-              {headline.verdict === "pass" ? "Passes the test." : asRun?.verdict === "pass" ? "Passes only with hindsight." : "Does not hold up."}
-            </span>{" "}
-            {asRun?.verdict === "pass" && "The tradeable version fails. "}
-            {reading(headline, study.predicted)}
+            <span className="font-medium">{primary.lead}</span> {primary.text}
           </p>
         )}
       </header>

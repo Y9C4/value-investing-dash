@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { toSignalSetup, withVol, type AnomalySignal } from "./anomaly-signals.ts"
+import { pickSignal, toSignalSetup, withVol, type AnomalySignal } from "./anomaly-signals.ts"
 import { chooseTrades } from "./drift-setups.ts"
 import { bsPrice } from "./option-lab.ts"
 
@@ -50,4 +50,19 @@ test("the quotes' volatility wins; without a chain the caller's is used, now or 
   assert.ok(toSignalSetup(bare, 0.3).shares!.probProfit !== null)
   assert.deepEqual(withVol(out, 0.3), toSignalSetup(bare, 0.3))
   assert.equal(withVol(out, null).shares!.probProfit, null)
+})
+
+test("a stock page shows the linked event, else the side's newest, else the newest", () => {
+  const rows = [{ side: "bear", event_date: "d3" }, { side: "bull", event_date: "d2" }, { side: "bear", event_date: "d1" }]
+  assert.equal(pickSignal(rows, "bear", "d1"), rows[2])
+  assert.equal(pickSignal(rows, "bear", "gone"), rows[0])
+  assert.equal(pickSignal(rows, "bull"), rows[1])
+  assert.equal(pickSignal(rows), rows[0])
+  assert.equal(pickSignal([], "bull"), undefined)
+})
+
+test("with no session left before the next report, that is the reason given, not the quotes", () => {
+  const due = { ...row, next_report: row.entry_date }
+  assert.equal(chooseTrades(due, due.curve)!.any, "no holding period")
+  assert.notEqual(chooseTrades(row, row.curve)!.any, "no holding period")
 })

@@ -14,3 +14,8 @@ export async function loadStudies(): Promise<{ results: StudyResult[]; curves: R
   ])
   return results?.length ? { results, curves: groupCurves(curves ?? []) } : { results: [], curves: {} }
 }
+
+/** One study's results without its curves. */
+export async function loadStudyResults(study: string): Promise<StudyResult[]> {
+  return (await selectRows<StudyResult>("drift_study_results", `select=${RESULT_COLUMNS}&study=eq.${encodeURIComponent(study)}&order=sort,hypothesis`, next)) ?? []
+}

@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { ANOMALIES } from "./anomalies.ts"
-import { describeRow, direction, reading, RESEARCH } from "./anomaly-research.ts"
+import { describeRow, direction, headline, reading, RESEARCH } from "./anomaly-research.ts"
 import type { StudyResult } from "./study-groups.ts"
 
 const row = (hypothesis: string, metric = "m") => ({ hypothesis, metric }) as StudyResult
@@ -36,4 +36,14 @@ test("a reading separates the wrong sign from a weak t", () => {
   assert.match(reading({ value: 0.02, t_stat: 3.4, verdict: "fail" }, 1), /too small/)
   assert.equal(direction(-0.002, -1), "as claimed")
   assert.equal(direction(-0.002, 1), "against the claim")
+})
+
+test("the headline says when only the hindsight version passed", () => {
+  const study = RESEARCH["announcement-premium"]
+  const run = (hypothesis: string, verdict: string) => ({ hypothesis, verdict, value: 0.002, t_stat: 2.7 }) as StudyResult
+  const out = headline([run("H-A1", "pass"), run("H-A1 no hindsight", "fail")], study)!
+  assert.equal(out.lead, "Passes only with hindsight.")
+  assert.match(out.text, /^The tradeable version fails\. .*below 3/)
+  assert.equal(headline([run("H-A1 no hindsight", "fail")], study)!.lead, "Does not hold up.")
+  assert.equal(headline([run("H-A1", "pass")], study), null)
 })

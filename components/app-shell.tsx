@@ -20,6 +20,7 @@ import {
 
 import { ProfileLinks } from "@/components/profile-links"
 import { ThemeToggle } from "@/components/theme-toggle"
+import { ANOMALIES } from "@/lib/anomalies"
 import { PROFILE } from "@/lib/profile"
 import { useRoutePath } from "@/lib/use-route-path"
 import { cn } from "@/lib/utils"
@@ -34,7 +35,7 @@ const NAV = [
 ]
 
 const ANOMALY_NAV = [
-  { href: "/anomalies", label: "Today", icon: RiFlashlightLine, match: (p: string) => p === "/anomalies" || p.startsWith("/anomalies/earnings-drift") },
+  { href: "/anomalies", label: "Today", icon: RiFlashlightLine, match: (p: string) => p === "/anomalies" || ANOMALIES.some((a) => p.startsWith(`/anomalies/${a.id}/`)) },
   { href: "/anomalies/calendar", label: "Calendar", icon: RiCalendarEventLine, match: (p: string) => p.startsWith("/anomalies/calendar") },
   { href: "/anomalies/research", label: "Research", icon: RiBookOpenLine, match: (p: string) => p.startsWith("/anomalies/research") },
 ]

@@ -1,6 +1,6 @@
 import type { DriftCurvePoint, DriftSetup } from "./drift"
 import { neutralPath } from "./drift-paths.ts"
-import { breakEvenDrift, bsPrice, cautiousDriftReturn, DEFAULTS, EARNINGS_FLAG, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
+import { breakEvenDrift, bsPrice, cautiousDriftReturn, DEFAULTS, EARNINGS_FLAG, hasHold, kindOf, pickRecommended, search, type Leg, type OptType, type Quote, type Result, type Setup, type Structure } from "./option-lab.ts"
 import { shareTrade, type ShareInput, type ShareTrade } from "./shares.ts"
 
 const DEFAULT_RATE = 0.04
@@ -103,8 +103,20 @@ export type Choice = {
 }
 
 /** Why a kind has no recommended trade: no candidate is liquid enough, or the liquid ones carry assignment risk. */
-export type NoTrade = "thin quotes" | "assignment risk"
+export type NoTrade = "thin quotes" | "assignment risk" | "no holding period"
 export type Slot = Choice | NoTrade
+
+/** Why there is no option trade, by slot or by the stored row's note. */
+export const NO_TRADE: Record<string, string> = {
+  "thin quotes": "quotes too wide or too thinly traded",
+  "assignment risk": "assignment risk: a sold leg is already in the money",
+  "no holding period": "no holding period left before the next report",
+  "no listed expiry in range": "no listed options expire in range",
+  "no quoted strikes": "no option strikes are quoted",
+  "not priced": "option chain not fetched: only 15 matches on each side are priced, newest first",
+  "quotes unavailable": "option quotes could not be fetched",
+  "shares only": "shares only: options cannot be priced across the report",
+}
 
 /** Engine assumptions for a stored setup: market-neutral, with its own vol ratio if known. */
 export const assumptionsOf = (row: EngineRow) => ({ hedgeMarket: true, rvRatio: row.rv_ratio ?? DEFAULTS.rvRatio })
@@ -118,6 +130,7 @@ export function chooseTrades(row: EngineRow, curve: number[], input = toEngine(r
     TRADE_KINDS.map((kind) => {
       const ranked = candidates.filter((c) => kind === "any" || kindOf(c.structure) === kind)
       const pick = pickRecommended(ranked)
+      if (!hasHold(input.setup)) return [kind, "no holding period"]
       if (!pick) return [kind, ranked.some((c) => c.best.liquidity >= 40) ? "assignment risk" : "thin quotes"]
       const { h, exitDate, entryCost, expectedReturn, score, probProfit, p10, p90, flags, liquidity } = pick.best
       const { setup } = input

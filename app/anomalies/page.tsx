@@ -1,6 +1,7 @@
 import Link from "next/link"
 import { Fragment } from "react"
 
+import { AnomalyEvidence } from "@/components/anomaly-evidence"
 import { Info } from "@/components/info"
 import { EventDriftChart } from "@/components/research-charts"
 import { Panel, PanelBody, PanelHeader, PanelTitle } from "@/components/ui/panel"
@@ -13,25 +14,28 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { ANOMALIES } from "@/lib/anomalies"
-import { loadDriftRecent, loadDriftStudy, loadTodaySetups } from "@/lib/drift"
+import { RESEARCH } from "@/lib/anomaly-research"
+import { withVol, type AnomalyId } from "@/lib/anomaly-signals"
+import { loadDriftRecent, loadDriftStudy, loadSignalSetups, loadTodaySetups } from "@/lib/drift"
 import { averagePath, fifthPaths } from "@/lib/drift-paths"
 import { assessSignal, type Signal } from "@/lib/drift-signal"
 import { DASH, formatPct, formatSignedPct, formatSignedPctFine } from "@/lib/format"
-import { daysLabel, FLAG_INFO, latestRun, legsLabel, type Choice, type TodaySetup } from "@/lib/drift-setups"
+import { daysLabel, FLAG_INFO, latestRun, legsLabel, NO_TRADE, type Choice, type TodaySetup } from "@/lib/drift-setups"
 import { driftGap, median, rowKind, sided, summarise, type RowKind } from "@/lib/drift-today"
 import { addSessions, DEFAULTS } from "@/lib/option-lab"
 import { ROUND_TRIP, type ShareTrade } from "@/lib/shares"
+import { loadStudyResults } from "@/lib/studies"
 import { loadUniverse } from "@/lib/universe"
 import { cn } from "@/lib/utils"
 
 export const metadata = {
   title: "Anomalies today",
   description:
-    "Every live trade setup from the market anomalies we track, with the best option or spread, when to buy and when to sell.",
+    "Open trade setups from each tracked market anomaly: the option or spread where one is priced, the hedged share trade, when to buy and when to sell.",
 }
 
-// Every row is an earnings-drift setup until a second anomaly feeds this list.
 const drift = ANOMALIES.find((a) => a.id === "earnings-drift")!
+const SIGNALS = ANOMALIES.filter((a) => a !== drift)
 
 const ZONE = "America/New_York"
 const WINDOW_DAYS = 60
@@ -50,14 +54,25 @@ type Search = { side?: string | string[]; kind?: string | string[]; type?: strin
 
 const expiryDate = fmt({ day: "numeric", month: "short", year: "2-digit" })
 
-const NO_TRADE: Record<string, string> = {
-  "thin quotes": "quotes too wide or too thinly traded",
-  "assignment risk": "assignment risk: a sold leg is already in the money",
-  "no listed expiry in range": "no listed options expire in range",
-  "no quoted strikes": "no option strikes are quoted",
+/** One list entry, from an earnings-drift setup or another anomaly's signal. */
+type Listed = Pick<TodaySetup["setup"], "ticker" | "side" | "days_elapsed" | "entry_date" | "fetched_at" | "spot_at" | "note"> & {
+  id: string
+  href: string
+  /** Sessions in the study's window. */
+  horizon: number
+  decile?: number
+  detail?: string
+  drift_to_date?: number | null
 }
-
-type Row = { setup: TodaySetup["setup"]; shares: ShareTrade | null; kind: RowKind; best?: Choice; signal: Signal; why?: string }
+type Entry = { setup: Listed; choices: TodaySetup["choices"]; shares: ShareTrade | null }
+type Row = Omit<Entry, "choices"> & {
+  kind: RowKind
+  best?: Choice
+  /** The figures the list sorts by: the option trade's, or the share trade's where there are no options. */
+  fig?: { expectedReturn: number; probProfit: number | null; h: number; exitDate: string }
+  signal: Signal
+  why?: string
+}
 const RANK = { edge: 0, noedge: 1, none: 2 }
 
 // Drift the trade needs beyond what the study expects; smaller is closer to an edge.
@@ -71,8 +86,8 @@ const byGap = (a: Row, b: Row) => {
 }
 
 const SORTS = {
-  ret: (r: Row) => r.best?.best.expectedReturn,
-  pop: (r: Row) => r.best?.best.probProfit,
+  ret: (r: Row) => r.fig?.expectedReturn,
+  pop: (r: Row) => r.fig?.probProfit ?? undefined,
   gap: gapOf,
   day: (r: Row) => r.setup.days_elapsed,
 }
@@ -83,6 +98,7 @@ const SPREAD = formatPct(DEFAULTS.spreadFraction, 0)
 // How many setups that qualify with plain shares are named under "No qualifying setups".
 const SHARES_NAMED = 5
 const TILE_COLS: Record<number, string> = {
+  3: "sm:grid-cols-3 max-sm:[&>div:last-child]:col-span-2",
   4: "sm:grid-cols-4",
   5: "sm:grid-cols-3 xl:grid-cols-5 max-xl:[&>div:last-child]:col-span-2",
 }
@@ -98,11 +114,13 @@ const sessionsSince = (iso: string) => {
   return n
 }
 
+const KIND_LABEL = { any: "Option trades", option: "Single options", debit: "Debit spreads", credit: "Credit spreads" }
+
 const sign = (x: number) => (x > 0 ? "text-undervalued" : x < 0 ? "text-overvalued" : "")
 
 function Segmented({ label, options }: { label: string; options: { text: string; href: string; active: boolean }[] }) {
   return (
-    <nav aria-label={label} className="inline-flex rounded-md border border-border p-0.5 text-sm">
+    <nav aria-label={label} className="inline-flex max-w-full flex-wrap rounded-md border border-border p-0.5 text-sm">
       {options.map((o) => (
         <Link
           key={o.text}
@@ -143,23 +161,24 @@ function Th({ items, className }: { items: Head[]; className?: string }) {
   )
 }
 
-function StockCell({ s }: { s: TodaySetup["setup"] }) {
+function StockCell({ s }: { s: Listed }) {
   return (
     <TableCell>
-      <Link href={drift.setupHref(s.ticker)} className="font-medium text-foreground after:absolute after:inset-0 hover:underline">
+      <Link href={s.href} className="font-medium text-foreground after:absolute after:inset-0 hover:underline">
         {s.ticker}
       </Link>
-      <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">D{s.decile}</span>
-      <div className="mt-1 font-figure text-xs">day {s.days_elapsed} / {WINDOW_DAYS}</div>
+      {s.decile !== undefined && <span className="ml-2 rounded border border-border px-1 text-xs text-muted-foreground">D{s.decile}</span>}
+      {s.detail && <div className="mt-1 w-44 text-xs whitespace-normal">{s.detail}</div>}
+      <div className="mt-1 font-figure text-xs">day {s.days_elapsed} / {s.horizon}</div>
       <div
         role="progressbar"
         aria-label="Progress through the drift window"
         aria-valuemin={0}
-        aria-valuemax={WINDOW_DAYS}
+        aria-valuemax={s.horizon}
         aria-valuenow={s.days_elapsed}
         className="mt-1 h-1 w-16 rounded-full bg-border"
       >
-        <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${(s.days_elapsed / WINDOW_DAYS) * 100}%` }} />
+        <div className="h-full rounded-full bg-muted-foreground" style={{ width: `${(s.days_elapsed / s.horizon) * 100}%` }} />
       </div>
     </TableCell>
   )
@@ -183,16 +202,18 @@ function Notes({ flags, signal }: { flags: string[]; signal: Signal }) {
 
 const CHIP = "flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground"
 
-export default async function DriftTradesPage({ searchParams }: { searchParams: Promise<Search> }) {
+export default async function TradesPage({ searchParams }: { searchParams: Promise<Search> }) {
   const query = await searchParams
+  const anomaly = ANOMALIES.find((a) => a.id === query.type) ?? drift
+  const pead = anomaly === drift
+  // Options cannot be priced across the report, which this one holds through by design.
+  const sharesOnly = anomaly.id === "announcement-premium"
   const bear = query.side === "bear"
   const kind = query.kind === "option" || query.kind === "debit" || query.kind === "credit" ? query.kind : "any"
-  // Every setup is earnings drift for now, so the chip is the only type to filter on.
-  const type = ANOMALIES.find((a) => a.id === query.type)?.id
   const sortKey = typeof query.sort === "string" && query.sort in SORTS ? (query.sort as SortKey) : undefined
   const sortDir: "asc" | "desc" = query.dir === "asc" || query.dir === "desc" ? query.dir : sortKey && ASC_FIRST.includes(sortKey) ? "asc" : "desc"
   const link = (over: Record<string, string | undefined>) => {
-    const q = { side: bear ? "bear" : "bull", kind, type, sort: sortKey, dir: sortKey && sortDir, ...over }
+    const q = { type: pead ? undefined : anomaly.id, side: bear ? "bear" : "bull", kind, sort: sortKey, dir: sortKey && sortDir, ...over }
     return `?${new URLSearchParams(Object.entries(q).flatMap(([k, v]) => (v ? [[k, v]] : [])))}`
   }
   const sortLink = (key: SortKey) => {
@@ -201,14 +222,28 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
     return { href: link({ sort: key, dir: active ? flip : ASC_FIRST.includes(key) ? "asc" : "desc" }), dir: active ? sortDir : undefined }
   }
 
-  const [all, study, recent, universe] = await Promise.all([loadTodaySetups(), loadDriftStudy(), loadDriftRecent(), loadUniverse().catch(() => null)])
-  const latest = latestRun(all.map((t) => t.setup))
+  const [all, signals, study, recent, results, universe] = await Promise.all([
+    loadTodaySetups(),
+    Promise.all(SIGNALS.map((a) => loadSignalSetups(a.id as AnomalyId))),
+    pead ? loadDriftStudy() : null,
+    pead ? loadDriftRecent() : [],
+    pead ? [] : loadStudyResults(anomaly.id),
+    loadUniverse().catch(() => null),
+  ])
   const vols = new Map(universe?.stocks.map((st) => [st.ticker, st.volatility]))
   const reactions = new Map(recent.map((r) => [r.ticker, r.reaction]))
+  const counts = new Map([[drift.id, all.length], ...SIGNALS.map((a, i) => [a.id, signals[i].length] as const)])
+  const entries: Entry[] = pead
+    ? all.map(({ setup: s, choices, shares }) => ({ choices, shares, setup: { ...s, id: `${s.ticker}-${s.report_date}`, href: drift.setupHref(s.ticker), horizon: WINDOW_DAYS } }))
+    : signals[SIGNALS.indexOf(anomaly)].map((row) => {
+        const { signal: s, choices, shares } = withVol(row, vols.get(row.signal.ticker))
+        return { choices, shares, setup: { ...s, id: `${s.ticker}-${s.event_date}-${s.side}`, href: `${anomaly.setupHref(s.ticker)}?side=${s.side}&event=${s.event_date}` } }
+      })
+  const latest = latestRun(entries.map((e) => e.setup))
   // The dots are against the index; take off the average reporting stock's own path so they match the lines.
   const average = study ? averagePath(study.curve) : []
   const averageAt = (day: number) => average.filter((p) => p.day <= day).at(-1)?.car ?? 0
-  const rows = all
+  const rows = entries
     .filter((t) => (t.setup.side === "bear") === bear)
     .map(({ setup, choices, shares }): Row => {
       const slot = choices?.[kind]
@@ -222,16 +257,18 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
         vol: vols.get(setup.ticker) ?? (typeof any === "object" ? any.legs[0].iv : null),
         reaction: reactions.get(setup.ticker),
       })
-      const status = rowKind({ best, stale })
-      const why = best && stale ? `quotes from ${shortDate.format(new Date(setup.fetched_at))} were not refreshed in the latest run` : typeof slot === "string" ? NO_TRADE[slot] : (setup.note && NO_TRADE[setup.note]) || setup.note || "no usable option quotes"
-      return { setup, shares, best, signal, kind: status, why: status === "none" ? why : undefined }
+      const status: RowKind = sharesOnly ? (shares && !stale ? (shares.edge ? "edge" : "noedge") : "none") : rowKind({ best, stale })
+      const why = sharesOnly
+        ? "no holding period left in the study's window"
+        : best && stale ? `quotes from ${shortDate.format(new Date(setup.fetched_at))} were not refreshed in the latest run` : typeof slot === "string" ? NO_TRADE[slot] : (setup.note && NO_TRADE[setup.note]) || setup.note || "no usable option quotes"
+      return { setup, shares, best, fig: sharesOnly ? (shares ?? undefined) : best?.best, signal, kind: status, why: status === "none" ? why : undefined }
     })
-  const byReturn = (a: Row, b: Row) => (b.best?.best.expectedReturn ?? -Infinity) - (a.best?.best.expectedReturn ?? -Infinity)
+  const byReturn = (a: Row, b: Row) => (b.fig?.expectedReturn ?? -Infinity) - (a.fig?.expectedReturn ?? -Infinity)
   const value = sortKey && SORTS[sortKey]
   const shown = rows
     .filter((r) => r.kind !== "none")
     .sort((a, b) => {
-      if (!value) return RANK[a.kind] - RANK[b.kind] || (a.kind === "noedge" ? byGap(a, b) : byReturn(a, b))
+      if (!value) return RANK[a.kind] - RANK[b.kind] || (a.kind === "noedge" && !sharesOnly ? byGap(a, b) : byReturn(a, b))
       const [x, y] = [value(a), value(b)]
       if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1
       return (sortDir === "asc" ? 1 : -1) * (x - y)
@@ -239,105 +276,151 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
   const untradable = rows.filter((r) => r.kind === "none").sort((a, b) => (sortKey === "day" ? (sortDir === "asc" ? 1 : -1) * (a.setup.days_elapsed - b.setup.days_elapsed) : 0))
 
   const quotedAt = rows.reduce<string | null>((max, { setup: s }) => (s.spot_at && (!max || s.spot_at > max) ? s.spot_at : max), null)
-  const outdated = quotedAt !== null && sessionsSince(etDate.format(new Date(quotedAt))) > 3
+  const asOf = quotedAt ?? latest
+  const outdated = asOf !== null && sessionsSince(etDate.format(new Date(asOf))) > 3
   const sum = summarise(rows)
   // Option quotes are not needed, but a stale setup is no more current for shares than for options.
-  const sharePass = rows
-    .flatMap(({ setup: s, shares }) => (shares?.edge && s.fetched_at === latest ? [{ ticker: s.ticker, low: shares.cautiousReturn! }] : []))
-    .sort((a, b) => b.low - a.low)
-  const holdDays = median(shown.filter((r) => r.kind === "edge").map((r) => r.best!.best.h))
+  const sharePassing = rows
+    .filter(({ setup: s, shares }) => shares?.edge && s.fetched_at === latest)
+    .sort((a, b) => b.shares!.cautiousReturn! - a.shares!.cautiousReturn!)
+  // One link a stock: an anomaly can match it on more than one event.
+  const sharePass = sharePassing.map((r) => r.setup).filter((s, i, all) => all.findIndex((o) => o.ticker === s.ticker) === i)
+  const named = (
+    <>
+      {sharePass.slice(0, SHARES_NAMED).map(({ ticker, href }, i) => (
+        <Fragment key={ticker}>
+          {i > 0 && ", "}
+          <Link href={href} className="underline hover:text-foreground">{ticker}</Link>
+        </Fragment>
+      ))}
+      {sharePass.length > SHARES_NAMED && ` and ${sharePass.length - SHARES_NAMED} more`}
+    </>
+  )
+  const holdDays = median(shown.filter((r) => r.kind === "edge").map((r) => r.fig!.h))
   const fifth = bear ? "Bottom-fifth" : "Top-fifth"
+  const group = bear ? anomaly.bear : anomaly.bull
+  const benchmark = pead ? "the average reporting stock" : "the average stock"
+  const passInfo = "Expected return after costs is positive and the study's drift, at the low end of its 95% range, still covers them."
   const stats: { label: string; info: string; value: React.ReactNode }[] = [
     {
       label: "Open setups",
-      info: `${fifth} reports (the biggest earnings ${bear ? "misses" : "beats"}) that are still inside their 60-trading-day drift window.`,
+      info: pead
+        ? `${fifth} reports (the biggest earnings ${bear ? "misses" : "beats"}) that are still inside their 60-trading-day drift window.`
+        : `${group}: matches still inside the study's holding window.`,
       value: String(sum.open),
     },
-    {
-      label: "With liquid options",
-      info: "Setups with at least one tradable option or spread. The rest are in the 'No tradable trade' list below the table.",
-      value: `${sum.tested} of ${sum.open}`,
-    },
-    {
-      label: "Qualifying setups",
-      info: "Best trade has a positive expected return after costs, and drift alone, at the 95% low end, covers round-trip costs; out of setups with a priced trade. Shares: the same test on a hedged share position, out of all open setups, without option quotes; setups not refreshed in the latest run do not count.",
-      value: (
-        <>
-          {sum.edge} of {sum.tested}
-          <span className="block text-sm text-muted-foreground">
-            Shares: {sharePass.length} of {sum.open}
-          </span>
-        </>
-      ),
-    },
-    {
-      label: "Drift needed vs expected",
-      info: `Median, over setups with a priced trade, of the drift alone the best trade needs by its sell date to cover costs, against the study's expectation for those days. Need: return against the S&P 500, what the hedged trade earns. Expected: drift against the average reporting stock. For bearish setups a fall counts as positive.`,
-      value:
-        sum.medianNeed === null || sum.medianHave === null ? (
-          DASH
-        ) : (
-          <>
-            {formatSignedPct(sum.medianNeed, 1)} <span className="text-sm text-muted-foreground">vs {formatSignedPct(sum.medianHave, 1)}</span>
-          </>
-        ),
-    },
+    ...(sharesOnly
+      ? [{ label: "Pass the cost test", info: `${passInfo} Index-hedged shares; setups not refreshed in the latest run do not count.`, value: `${sum.edge} of ${sum.open}` }]
+      : [
+          {
+            label: "With liquid options",
+            info: "Setups with at least one tradable option or spread. The rest are listed below the table.",
+            value: `${sum.tested} of ${sum.open}`,
+          },
+          {
+            label: pead ? "Qualifying setups" : "Pass the cost test",
+            info: "Best trade has a positive expected return after costs, and drift alone, at the 95% low end, covers round-trip costs; out of setups with a priced trade. Shares: the same test on a hedged share position, out of all open setups, without option quotes; setups not refreshed in the latest run do not count.",
+            value: (
+              <>
+                {sum.edge} of {sum.tested}
+                <span className="block text-sm text-muted-foreground">
+                  Shares: {sharePassing.length} of {sum.open}
+                </span>
+              </>
+            ),
+          },
+          {
+            label: "Drift needed vs expected",
+            info: `Median, over setups with a priced trade, of the drift alone the best trade needs by its sell date to cover costs, against the study's expectation for those days. Need: return against the S&P 500, what the hedged trade earns. Expected: drift against ${benchmark}. For bearish setups a fall counts as positive.`,
+            value:
+              sum.medianNeed === null || sum.medianHave === null ? (
+                DASH
+              ) : (
+                <>
+                  {formatSignedPct(sum.medianNeed, 1)} <span className="text-sm text-muted-foreground">vs {formatSignedPct(sum.medianHave, 1)}</span>
+                </>
+              ),
+          },
+        ]),
     ...(holdDays === null
       ? []
       : [{
           label: "Median holding period",
-          info: "The typical number of trading days between buying and the sell-on date, over only the setups with an edge.",
+          info: sharesOnly
+            ? "Trading days from the buy date to the latest exit, over the setups that pass the cost test."
+            : "The typical number of trading days between buying and the sell-on date, over only the setups with an edge.",
           value: daysLabel(holdDays),
         }]),
   ]
+  const stockInfo = pead
+    ? `The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.`
+    : "The company and what matched it. Click a row for the full analysis."
+  const dayInfo = pead
+    ? "Trading days since the report, out of the 60-day window in which the drift is measured."
+    : "Trading days into the study's holding window."
+  const stockHead = <Th items={[{ label: "Stock", info: stockInfo }, { label: "Day", sort: sortLink("day"), info: dayInfo }]} />
 
   return (
     <div className="flex flex-col gap-4 px-6 py-6 lg:px-10">
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <h2 className="font-heading text-2xl leading-snug">Today</h2>
-          {quotedAt && (
+          {asOf && (
             <span className="flex items-center gap-1 font-figure text-xs text-muted-foreground">
-              {outdated ? `Demonstration data as of ${asOfDate.format(new Date(quotedAt))}` : `Quotes ${stamp(quotedAt)} · delayed`}
-              <Info title="Quote source" side="bottom">
+              {outdated ? `Demonstration data as of ${asOfDate.format(new Date(asOf))}` : quotedAt ? `Quotes ${stamp(quotedAt)} · delayed` : `Signals as of ${asOfDate.format(new Date(asOf))}`}
+              <Info title="Data source" side="bottom">
                 Prices come from Yahoo Finance, delayed rather than streaming. A snapshot is taken after each daily data refresh, so
                 the figures can be hours old{outdated ? ", and this site is a demonstration whose data is not currently refreshed" : ""}.
               </Info>
             </span>
           )}
         </div>
-        <p className="flex items-center gap-1 text-sm text-muted-foreground">
-          Open earnings-drift setups, each with the option trade that best expresses the signal.
-          <Info title="Post-earnings drift" side="bottom">
-            After a company reports earnings, its stock tends to keep drifting in the direction of the surprise for weeks. D10 is the biggest earnings beat and
-            D1 the biggest miss. Each row is a stock still inside the 60-day window after its report.
-          </Info>
-        </p>
+        {pead ? (
+          <p className="flex items-center gap-1 text-sm text-muted-foreground">
+            Open earnings-drift setups, each with the option trade that best expresses the signal.
+            <Info title="Post-earnings drift" side="bottom">
+              After a company reports earnings, its stock tends to keep drifting in the direction of the surprise for weeks. D10 is the biggest earnings beat and
+              D1 the biggest miss. Each row is a stock still inside the 60-day window after its report.
+            </Info>
+          </p>
+        ) : (
+          <p className="flex items-center gap-1 text-sm text-muted-foreground">
+            <span>
+              Claim tested: {anomaly.blurb}
+              {sharesOnly && " Shares only: options cannot be priced across the report."}
+            </span>
+            <Info title="Rule tested" side="bottom">
+              {RESEARCH[anomaly.id as AnomalyId].selection} Entry: {RESEARCH[anomaly.id as AnomalyId].entry} Exit: {RESEARCH[anomaly.id as AnomalyId].exit}
+            </Info>
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Segmented
             label="Anomaly type"
             options={ANOMALIES.map((a) => ({
-              text: `${a.name} · ${all.length}`,
-              href: link({ type: type === a.id ? undefined : a.id }),
-              active: !type || type === a.id,
+              text: `${a.name} · ${counts.get(a.id)}`,
+              href: link({ type: a === drift ? undefined : a.id }),
+              active: a === anomaly,
             }))}
           />
           <Segmented
             label="Direction"
             options={[
-              { text: "Bullish · top fifth", href: link({ side: "bull" }), active: !bear },
-              { text: "Bearish · bottom fifth", href: link({ side: "bear" }), active: bear },
+              { text: `Bullish · ${pead ? "top fifth" : anomaly.bull.toLowerCase()}`, href: link({ side: "bull" }), active: !bear },
+              { text: pead ? "Bearish · bottom fifth" : anomaly.bear ? `Bearish · ${anomaly.bear.toLowerCase()}` : "Bearish", href: link({ side: "bear" }), active: bear },
             ]}
           />
-          <Segmented
-            label="Trade"
-            options={[
-              { text: "Any", href: link({ kind: "any" }), active: kind === "any" },
-              { text: "Option", href: link({ kind: "option" }), active: kind === "option" },
-              { text: "Debit spread", href: link({ kind: "debit" }), active: kind === "debit" },
-              { text: "Credit spread", href: link({ kind: "credit" }), active: kind === "credit" },
-            ]}
-          />
+          {!sharesOnly && (
+            <Segmented
+              label="Trade"
+              options={[
+                { text: "Any", href: link({ kind: "any" }), active: kind === "any" },
+                { text: "Option", href: link({ kind: "option" }), active: kind === "option" },
+                { text: "Debit spread", href: link({ kind: "debit" }), active: kind === "debit" },
+                { text: "Credit spread", href: link({ kind: "credit" }), active: kind === "credit" },
+              ]}
+            />
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className={CHIP}>
@@ -347,13 +430,15 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
               is sized at the position&rsquo;s delta times the stock&rsquo;s beta on the index, bullish and bearish alike. Its own cost isn&rsquo;t modelled.
             </Info>
           </span>
-          <span className={CHIP}>
-            Large-company evidence: contested
-            <Info title="Large-company evidence" side="bottom">
-              Whether the drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists.
-              Treat every row as an illustration.
-            </Info>
-          </span>
+          {pead && (
+            <span className={CHIP}>
+              Large-company evidence: contested
+              <Info title="Large-company evidence" side="bottom">
+                Whether the drift still pays in large companies is contested: Martineau (2022) finds it faded by the mid-2000s, other studies find it persists.
+                Treat every row as an illustration.
+              </Info>
+            </span>
+          )}
           <span className={CHIP}>
             Illustration, not advice
             <Info title="Illustration, not advice" side="bottom">
@@ -362,10 +447,38 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             </Info>
           </span>
         </div>
+        {pead && (
+          <p className="text-sm text-muted-foreground">
+            Stocks that have reported and await their first open are on the{" "}
+            <Link href="/anomalies/calendar" className="underline hover:text-foreground">calendar</Link>.
+          </p>
+        )}
       </header>
 
+      {!pead && (
+        <AnomalyEvidence anomaly={anomaly} results={results} side={bear ? "bear" : "bull"}>
+          {rows.length > 0 && (
+            <>
+              <p>
+                Shares: {sharePassing.length} of {sum.open} open setups pass the cost test{sharePass.length > 0 && <> ({named})</>}.
+              </p>
+              {!sharesOnly && (
+                <p>
+                  {KIND_LABEL[kind]}: {sum.edge} of {sum.tested} priced setups pass the cost test on modelled prices; the study tested share returns only.
+                </p>
+              )}
+              <p className="text-muted-foreground">Passing the cost test does not change the verdict above.</p>
+            </>
+          )}
+        </AnomalyEvidence>
+      )}
+
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No setups of this kind are open; check after the next data refresh.</p>
+        <p className="text-sm text-muted-foreground">
+          {sharesOnly && bear
+            ? "No bearish side tested: the study covers only buying ahead of a scheduled report."
+            : `No open ${bear ? "bearish" : "bullish"} setups; check after the next data refresh.`}
+        </p>
       ) : (
         <>
           <dl className={cn("grid grid-cols-2 gap-px overflow-clip rounded-lg border border-border bg-border [&>div]:bg-card [&>div]:px-3 [&>div]:py-2.5", TILE_COLS[stats.length])}>
@@ -380,7 +493,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
             ))}
           </dl>
 
-          {sum.edge === 0 && (
+          {pead && sum.edge === 0 && (
             <section aria-labelledby="no-edge" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-muted px-4 py-2.5 text-sm">
               <h3 id="no-edge" className="font-semibold">No qualifying setups today</h3>
               <p className="text-muted-foreground">
@@ -389,14 +502,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   "; plain shares: none qualify either."
                 ) : (
                   <>
-                    ; qualifying with plain shares:{" "}
-                    {sharePass.slice(0, SHARES_NAMED).map(({ ticker }, i) => (
-                      <Fragment key={ticker}>
-                        {i > 0 && ", "}
-                        <Link href={drift.setupHref(ticker)} className="underline hover:text-foreground">{ticker}</Link>
-                      </Fragment>
-                    ))}
-                    {sharePass.length > SHARES_NAMED && ` and ${sharePass.length - SHARES_NAMED} more`}.
+                    ; qualifying with plain shares: {named}.
                   </>
                 )}
               </p>
@@ -434,16 +540,44 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
           )}
 
           <Panel>
-            <div className="overflow-x-auto">
+            {shown.length > 0 && (sharesOnly ? (
               <Table className="[&_td]:px-2 [&_th]:px-2">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
+                    {stockHead}
                     <Th
                       items={[
-                        { label: "Stock", info: `The company and its surprise decile (${bear ? "D1 is the biggest misses, D2 the next tenth" : "D10 is the biggest beats, D9 the next tenth"}). Click a row for the full analysis.` },
-                        { label: "Day", sort: sortLink("day"), info: "Trading days since the report, out of the 60-day window in which the drift is measured." },
+                        { label: "Buy by", info: "The first session after the data\u2019s as-of date." },
+                        { label: "Sell by", info: "The session after the report. The date shown is the latest exit, used if the report has not arrived; d = trading days to it." },
                       ]}
                     />
+                    <Th className="text-right" items={[{ label: "Exp. return", title: "Expected return", sort: sortLink("ret"), info: "The study\u2019s average return from here to the exit on index-hedged shares, after costs." }]} />
+                    <Th className="text-right" items={[{ label: "Lower bound", info: "The same with the drift at the low end of its 95% range." }]} />
+                    <Th className="text-right" items={[{ label: "Chance", title: "Chance of profit", sort: sortLink("pop"), info: "The chance the position ends above zero after costs, from the stock\u2019s own volatility." }]} />
+                    <Th className="text-right" items={[{ label: "Range", info: "10th to 90th percentile of the position\u2019s return: one outcome in ten is worse than the first number, one in ten better than the second." }]} />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {shown.map(({ setup: s, shares, kind: state }) => (
+                    <TableRow key={s.id} className={cn("relative", state !== "edge" && "text-muted-foreground")}>
+                      <StockCell s={s} />
+                      <TableCell className="font-figure">
+                        <div>{shortDate.format(dateOnly(s.entry_date))}</div>
+                        <div>{shortDate.format(dateOnly(shares!.exitDate))} <span className="text-muted-foreground">· {shares!.h}d</span></div>
+                      </TableCell>
+                      <TableCell className={cn("text-right font-figure", state === "edge" && sign(shares!.expectedReturn))}>{formatSignedPct(shares!.expectedReturn, 2)}</TableCell>
+                      <TableCell className="text-right font-figure">{formatSignedPct(shares!.cautiousReturn, 2)}</TableCell>
+                      <TableCell className="text-right font-figure">{formatPct(shares!.probProfit, 0)}</TableCell>
+                      <TableCell className="text-right font-figure">{shares!.p10 === null ? DASH : `${formatSignedPct(shares!.p10, 0)} to ${formatSignedPct(shares!.p90, 0)}`}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <Table className="[&_td]:px-2 [&_th]:px-2">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    {stockHead}
                     <Th
                       items={[
                         { label: "Trade", info: "The recommended trade: the best return per unit of risk among trades with liquidity of at least 40 and no sold leg in the money, over nearby strikes at every listed expiry with enough open interest and a bid-ask gap within 15% of mid." },
@@ -469,7 +603,7 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                     const edge = state === "edge"
                     const gap = driftGap(s.side, best!)
                     return (
-                      <TableRow key={`${s.ticker}-${s.report_date}`} className={cn("relative", !edge && "text-muted-foreground")}>
+                      <TableRow key={s.id} className={cn("relative", !edge && "text-muted-foreground")}>
                         <StockCell s={s} />
                         <TableCell className="min-w-44 whitespace-normal">
                           {legsLabel(best!.legs)}
@@ -511,14 +645,14 @@ export default async function DriftTradesPage({ searchParams }: { searchParams: 
                   })}
                 </TableBody>
               </Table>
-            </div>
+            ))}
             {untradable.length > 0 && (
-              <details className="border-t border-border">
-                <summary className="cursor-pointer px-4 py-2.5 text-sm text-muted-foreground hover:text-foreground">No tradable trade ({untradable.length})</summary>
+              <details open={shown.length === 0} className={cn(shown.length > 0 && "border-t border-border")}>
+                <summary className="cursor-pointer px-4 py-2.5 text-sm text-muted-foreground hover:text-foreground">{pead ? "No tradable trade" : sharesOnly ? "Not assessed" : "No option trade"} ({untradable.length})</summary>
                 <Table className="[&_td]:px-2 [&_th]:px-2">
                   <TableBody>
                     {untradable.map(({ setup: s, why }) => (
-                      <TableRow key={`${s.ticker}-${s.report_date}`} className="relative text-muted-foreground">
+                      <TableRow key={s.id} className="relative text-muted-foreground">
                         <StockCell s={s} />
                         <TableCell className="w-full whitespace-normal">{why}</TableCell>
                       </TableRow>
