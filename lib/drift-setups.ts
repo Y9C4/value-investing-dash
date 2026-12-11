@@ -113,7 +113,7 @@ export const NO_TRADE: Record<string, string> = {
   "no holding period": "no holding period left before the next report",
   "no listed expiry in range": "no listed options expire in range",
   "no quoted strikes": "no option strikes are quoted",
-  "not priced": "option chain not fetched: only 15 matches on each side are priced, newest first",
+  "not priced": "option chain not fetched: only the 15 newest and strongest matches on each side are priced",
   "quotes unavailable": "option quotes could not be fetched",
   "shares only": "shares only: options cannot be priced across the report",
 }
