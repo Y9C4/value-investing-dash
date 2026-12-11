@@ -317,6 +317,8 @@ def test_loaders_are_unchanged_by_default_and_splice_only_with_extend(monkeypatc
               "from drift.events": []}
     canned["raw.earnings"] = lambda q: [("A", T("2015-01-20").date(), 1.5)] if "reported_eps" in q else [("A", T("2015-01-20").date())]
     monkeypatch.setattr(ed_.dw, "query", lambda conn, q, *a: next(v(q) if callable(v) else v for k, v in canned.items() if k in q))
+    monkeypatch.setattr(ed_.dw, "bulk", ed_.dw.query)
+    monkeypatch.setattr(ed_.dw, "refuse_live", lambda conn: None)
     monkeypatch.setattr(cd.dw, "query", ed_.dw.query)
     monkeypatch.setattr(fd.dw, "query", ed_.dw.query)
     boom = lambda *a: (_ for _ in ()).throw(AssertionError("spliced without --extend"))

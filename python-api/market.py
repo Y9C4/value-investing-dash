@@ -94,11 +94,13 @@ def prices_df(tickers: list[str]) -> pd.DataFrame:
         missing = [t for t in tickers if t not in _price_column_cache]
 
     if missing:
-        rows = dw.fetch(
-            "select date, ticker, adj_close::float8 from public.stock_prices"
-            " where ticker = any(%s) and date >= %s order by date, ticker",
-            (missing, _window_start()),
-        )
+        with dw.connect() as conn:
+            rows = dw.bulk(
+                conn,
+                "select date, ticker, adj_close::real from public.stock_prices"
+                " where ticker = any(%s) and date >= %s order by date, ticker",
+                (missing, _window_start()),
+            )
         if rows:
             frame = pd.DataFrame(rows, columns=["date", "ticker", "adj_close"])
             frame["date"] = pd.to_datetime(frame["date"])

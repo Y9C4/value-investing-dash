@@ -222,14 +222,15 @@ def check(e1: pd.DataFrame, e2: pd.DataFrame) -> list[str]:
 def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """prices (in-universe plus the benchmark), earnings, dividends; with `extend`, the pre-2015 history.py parquet is spliced in."""
     uni = "(select ticker from raw.company_profile where in_universe)"
+    dw.refuse_live(conn)
     out = []
     for q, cols in (
-        (f"select ticker, date, close, adj_close from raw.daily_prices where ticker = '{BENCH}' or ticker in {uni}",
+        (f"select ticker, date, close::real, adj_close::real from raw.daily_prices where ticker = '{BENCH}' or ticker in {uni}",
          ["ticker", "date", "close", "adj_close"]),
         (f"select ticker, report_date from raw.earnings where ticker in {uni}", ["ticker", "report_date"]),
         (f"select ticker, ex_date, amount from raw.dividends where ticker in {uni}", ["ticker", "ex_date", "amount"]),
     ):
-        df = pd.DataFrame(dw.query(conn, q), columns=cols)
+        df = pd.DataFrame(dw.bulk(conn, q), columns=cols)
         for c in ("date", "report_date", "ex_date"):
             if c in df:
                 df[c] = pd.to_datetime(df[c])

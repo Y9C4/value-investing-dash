@@ -242,24 +242,38 @@ def clustered_se(x: np.ndarray, groups: np.ndarray) -> np.ndarray:
 
 
 def drift_se(conn: psycopg.Connection, pairs: set[tuple[str, int]]) -> dict[tuple[str, int], list[float | None]]:
-    """Per (side, days_elapsed): by day 0..60, the quarter-clustered standard error of the side's mean drift from days_elapsed less the same-quarter mean of all events; None up to days_elapsed."""
+    """Per (side, days_elapsed), from drift.se_cache; every pair is recomputed when one is missing or the cache is a week old.
+    The caller commits."""
     if not pairs:
         return {}
-    rows = dw.query(conn, "select decile, day0, path from drift.events where decile is not null and path is not null")
+    se = {(side, da): v for side, da, v in dw.bulk(
+        conn, "select side, days_elapsed, se from drift.se_cache where computed_at > now() - interval '7 days'")}
+    if not pairs <= se.keys():
+        se = all_drift_se(dw.bulk(
+            conn, "select decile, day0, path::real[] from drift.events where decile is not null and path is not null"))
+        with conn.cursor() as cur:
+            cur.execute("delete from drift.se_cache")
+            cur.executemany("insert into drift.se_cache (side, days_elapsed, se) values (%s, %s, %s::float8[])",
+                            [(side, da, v) for (side, da), v in se.items()])
+    return {pair: se[pair] for pair in pairs if pair in se}
+
+
+def all_drift_se(rows: list[tuple]) -> dict[tuple[str, int], list[float | None]]:
+    """Over drift.events' (decile, day0, path), for both sides and days_elapsed 0..60: by day 0..60, the quarter-clustered
+    standard error of the side's mean drift from days_elapsed less the same-quarter mean of all events; None up to days_elapsed."""
     quarters = pd.factorize(pd.DatetimeIndex([d for _, d, _ in rows]).to_period("Q"))[0]
     paths = np.full((len(rows), 62), np.nan)  # column d + 1 is day d
     for i, (_, _, path) in enumerate(rows):
         paths[i, :len(path)] = path
     deciles = np.array([d for d, _, _ in rows])
+    sides = [(side, mine) for side, mine in (("bull", deciles >= 9), ("bear", deciles <= 2)) if mine.any()]
     out = {}
-    for side, da in pairs:
-        mine = deciles >= 9 if side == "bull" else deciles <= 2
-        if not mine.any():
-            continue
+    for da in range(61) if sides else ():
         x = paths[:, 1:] - paths[:, [da + 1]]
         x = x - pd.DataFrame(x).groupby(quarters).transform("mean").to_numpy()  # skips NaN
-        se = clustered_se(x[mine], quarters[mine])
-        out[(side, da)] = [None if d <= da or not np.isfinite(v) else float(v) for d, v in enumerate(se)]
+        for side, mine in sides:
+            se = clustered_se(x[mine], quarters[mine])
+            out[(side, da)] = [None if d <= da or not np.isfinite(v) else float(v) for d, v in enumerate(se)]
     return out
 
 

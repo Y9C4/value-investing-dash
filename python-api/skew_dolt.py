@@ -148,7 +148,8 @@ def extract_date(dolt_date: pd.Timestamp, signal: pd.Timestamp, spot: pd.Series)
 def load(conn) -> tuple[pd.DataFrame, pd.DataFrame]:
     """prices (universe plus the benchmark: ticker, date, close, adj_close) and the universe's splits."""
     uni = "(select ticker from raw.company_profile where in_universe)"
-    px = pd.DataFrame(dw.query(conn, f"select ticker, date, close, adj_close from raw.daily_prices where date >= '2018-12-01' and adj_close > 0"
+    dw.refuse_live(conn)
+    px = pd.DataFrame(dw.bulk(conn, f"select ticker, date, close::real, adj_close::real from raw.daily_prices where date >= '2018-12-01' and adj_close > 0"
                                      f" and (ticker = '{ed.BENCH}' or ticker in {uni})"), columns=["ticker", "date", "close", "adj_close"])
     sp = pd.DataFrame(dw.query(conn, f"select ticker, date, ratio from raw.splits where ticker in {uni}"), columns=["ticker", "date", "ratio"])
     px["date"], sp["date"] = pd.to_datetime(px.date), pd.to_datetime(sp.date)

@@ -243,7 +243,8 @@ def check(d: pd.DataFrame, ratio: float, sessions) -> list[str]:
 def load(conn) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """prices with volume (in-universe plus the benchmark), splits, earnings."""
     uni = "(select ticker from raw.company_profile where in_universe)"
-    px = pd.DataFrame(dw.query(conn, f"select ticker, date, close, adj_close, volume from raw.daily_prices"
+    dw.refuse_live(conn)
+    px = pd.DataFrame(dw.bulk(conn, f"select ticker, date, close::real, adj_close::real, volume::real from raw.daily_prices"
                                      f" where ticker = '{ed.BENCH}' or ticker in {uni}"), columns=["ticker", "date", "close", "adj_close", "volume"])
     sp = pd.DataFrame(dw.query(conn, f"select ticker, date, ratio from raw.splits where ticker in {uni}"), columns=["ticker", "date", "ratio"])
     er = pd.DataFrame(dw.query(conn, f"select ticker, report_date from raw.earnings where ticker in {uni}"), columns=["ticker", "report_date"])
