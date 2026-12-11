@@ -36,6 +36,10 @@ unset, the app renders a labelled sample universe. With them set (see
 `.env.example`), it reads the warehouse's serving views and a failed read is an
 error, not a fallback to the sample.
 
+**Use the test database, never live** (egress is capped, and dev mode does not cache reads). `.env.local` may
+point at live, so set `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321` and that stack's publishable key on the
+command line.
+
 ## Run (agent path)
 
 1. Start the dev server in the background and wait for it to serve:

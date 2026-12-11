@@ -18,6 +18,9 @@ cp .env.example .env              # DATABASE_URL, backfill token
 uvicorn main:app --reload --port 8000
 ```
 
+Keep `DATABASE_URL` on a test database: the live project has a capped egress allowance, and the research
+loaders refuse to download the whole price table from it unless `ALLOW_LIVE_BULK=1`.
+
 ## Module map
 
 | file | owns |
