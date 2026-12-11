@@ -2,8 +2,8 @@ import { addSessions, cdf, hasEdge, Z90, type Side } from "./option-lab.ts"
 
 // Cautious judgments, not measurements: reports/Large cap share trading costs.md.
 export const ROUND_TRIP = 0.0015
-const BORROW = 0.01
-const BORROW_HEAVY = 0.05
+export const BORROW = 0.01
+export const BORROW_HEAVY = 0.05
 
 export type ShareInput = {
   side: Side
