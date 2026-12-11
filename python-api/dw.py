@@ -29,6 +29,13 @@ def connect() -> psycopg.Connection:
     return psycopg.connect(database_url())
 
 
+def refuse_live(conn: psycopg.Connection) -> None:
+    """Stops a research run from pulling the whole price table out of the live database, whose egress is capped."""
+    if "supabase.co" in conn.info.host and not os.environ.get("K_SERVICE") and os.environ.get("ALLOW_LIVE_BULK") != "1":
+        raise RuntimeError("refusing to download the whole price table from the live database: point DATABASE_URL at"
+                           " the test database, or set ALLOW_LIVE_BULK=1 if the egress is intended")
+
+
 def upsert(
     conn: psycopg.Connection,
     table: str,
@@ -88,6 +95,13 @@ def upsert(
 
 def query(conn: psycopg.Connection, statement: str, params: tuple | None = None) -> list[tuple]:
     with conn.cursor() as cur:
+        cur.execute(statement, params)
+        return cur.fetchall()
+
+
+def bulk(conn: psycopg.Connection, statement: str, params: tuple | None = None) -> list[tuple]:
+    """query() for the large reads: binary results, so a ::real column costs 4 bytes a value instead of its text."""
+    with conn.cursor(binary=True) as cur:
         cur.execute(statement, params)
         return cur.fetchall()
 

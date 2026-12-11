@@ -172,7 +172,8 @@ def check(cal: pd.DataFrame, w: pd.DataFrame, cuts: dict) -> list[str]:
 def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     """prices (in-universe plus ^GSPC, which abnormal_returns needs), earnings; with `extend`, pre-2015 history.py data is spliced in."""
     uni = "(select ticker from raw.company_profile where in_universe)"
-    px = pd.DataFrame(dw.query(conn, f"select ticker, date, close, adj_close from raw.daily_prices"
+    dw.refuse_live(conn)
+    px = pd.DataFrame(dw.bulk(conn, f"select ticker, date, close::real, adj_close::real from raw.daily_prices"
                                      f" where ticker = '{ed.BENCH}' or ticker in {uni}"), columns=["ticker", "date", "close", "adj_close"])
     er = pd.DataFrame(dw.query(conn, f"select ticker, report_date, reported_eps from raw.earnings where ticker in {uni}"),
                       columns=["ticker", "report_date", "reported_eps"])

@@ -21,7 +21,7 @@ class FakeConn:
         self.commits = 0
         self.queries = []
 
-    def cursor(self):
+    def cursor(self, **kw):
         return self
 
     def __enter__(self):
@@ -185,6 +185,8 @@ class WriteConn(FakeConn):
     def executemany(self, query, rows):
         if "drift.iv_history" in query:
             self.iv_rows = list(rows)
+        elif "drift.se_cache" in query:
+            self.se_rows = list(rows)
         else:
             assert "fetched_at = now()" in query
             self.query, self.inserted = query, list(rows)
@@ -413,10 +415,21 @@ def test_the_side_is_measured_against_the_mean_of_every_event_in_its_quarter(mon
     real = drift.clustered_se
     monkeypatch.setattr(drift, "clustered_se", lambda x, g: (seen.append(x.copy()), real(x, g))[1])
     se = _se(events, ("bull", 20))
+    x = seen[20]  # no bear events here, so one call for each days_elapsed
     # day 40 less day 20 is 20 x slope; the quarter means are 0.001, 0.003 and 0.002 a day
-    assert seen[0][:, 40] == pytest.approx([0.02, 0.02, -0.02, -0.02, 0.0, 0.0])
-    assert seen[0][:, 20] == pytest.approx(0.0)
+    assert x[:, 40] == pytest.approx([0.02, 0.02, -0.02, -0.02, 0.0, 0.0])
+    assert x[:, 20] == pytest.approx(0.0)
     assert se[40] == pytest.approx(np.sqrt((0.04**2 + 0.04**2) * 3 / 2) / 6)
+
+
+def test_the_events_are_read_only_when_the_cached_standard_errors_lack_a_pair():
+    cached = [("bull", 20, [0.5])]
+    events = [(d, day0, _slope_path(s)) for d, day0, s in _MIXED]
+    conn = WriteConn({"from drift.se_cache": cached, "from drift.events": events})
+    assert drift.drift_se(conn, {("bull", 20)}) == {("bull", 20): [0.5]}
+    assert not any("from drift.events" in q for q in conn.queries)
+    assert set(drift.drift_se(conn, {("bull", 20), ("bear", 3)})) == {("bull", 20), ("bear", 3)}
+    assert {r[:2] for r in conn.se_rows} == {(side, da) for side in ("bull", "bear") for da in range(61)}
 
 
 _LAST = date(2026, 12, 4)
