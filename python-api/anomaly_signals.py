@@ -34,7 +34,13 @@ SIGNAL_COLUMNS = (
 )
 RESULT_COLUMNS = ("study", "hypothesis", "study_name", "claim", "metric", "value", "t_stat", "n", "quarters", "verdict",
                   "sample", "note", "sort")
-CURVE_COLUMNS = ("study", "grp", "grp_label", "day", "car", "events")
+CURVE_COLUMNS = ("study", "grp", "grp_label", "day", "car", "events", "drift_se")
+STUDY_MAX_AGE_DAYS = 7  # the studies behind the matches are recomputed when older
+# Calendar days of prices a run on stored studies reads. Shocks set it: an event up to 20 sessions old takes its decile
+# from the previous quarter's shocks (up to 214 days back), each needing 61 earlier sessions for its z (90 days more).
+# shortcut: the 10-session spacing between shocks starts at the window's first one, with 96 days to fall into step with
+# the full history; widen if a daily run and a weekly one ever disagree.
+WINDOW_DAYS = 400
 log = logging.getLogger("uvicorn.error")
 
 
@@ -53,6 +59,7 @@ class Data:
     last: int  # index of the latest close
     rate: float
     chains: dict = field(default_factory=dict)  # ticker -> fetched chain, None when Yahoo failed
+    stored: dict = field(default_factory=dict)  # study -> {grp: Stored}; a study in it is not recomputed
 
     def day(self, i: int) -> date:
         return pd.Timestamp(self.sessions[i]).date()
@@ -82,14 +89,16 @@ def make_data(conn, prices: pd.DataFrame, earnings: pd.DataFrame, divs: pd.DataF
                 len(hist) - 1, rate)
 
 
-def load(conn, client=yf.Ticker) -> Data:
-    prices, _, divs = ed.load(conn)
+def load(conn, client=yf.Ticker, stored: dict | None = None) -> Data:
+    """With `stored` studies, only the prices the matches need."""
+    prices, _, divs = ed.load(conn, days=WINDOW_DAYS if stored else None)
     earnings = pd.DataFrame(
         dw.query(conn, "select ticker, report_date, reported_eps from raw.earnings where ticker in"
                        " (select ticker from raw.company_profile where in_universe)"),
         columns=["ticker", "report_date", "reported_eps"])
     earnings["report_date"] = pd.to_datetime(earnings.report_date)
     data = make_data(conn, prices, earnings, divs, drift._short_rate(conn), client)
+    data.stored = stored or {}
     conn.commit()
     return data
 
@@ -121,6 +130,39 @@ class Group:
         with np.errstate(invalid="ignore", divide="ignore"):
             se = drift.clustered_se(self.x - self.x[:, [days_elapsed]], self.quarters)
         return [float(v) if d > days_elapsed and np.isfinite(v) else None for d, v in enumerate(se)]
+
+
+@dataclass
+class Stored:
+    """A Group as drift.study_curves last had it: its curve and standard errors without the study's events."""
+
+    car: list[float]
+    ses: list[list[float | None]]
+
+    def curve(self) -> list[float]:
+        return self.car
+
+    def se(self, days_elapsed: int) -> list[float | None]:
+        return self.ses[days_elapsed]
+
+
+def stored_studies(conn) -> dict[str, dict[str, Stored]]:
+    """Every ANOMALIES study's groups from the database; {} when one is missing, too old or has no standard errors."""
+    rows = dw.bulk(  # binary: the curves come back bit for bit
+        conn, "select c.study, c.grp, c.day, c.car, c.drift_se from drift.study_curves c"
+        " join (select study, max(as_of) as as_of from drift.study_results group by study) r using (study)"
+        f" where c.study = any(%s) and r.as_of >= current_date - {STUDY_MAX_AGE_DAYS}", (list(ANOMALIES),))
+    if {r[0] for r in rows} != set(ANOMALIES) or any(r[4] is None for r in rows):
+        return {}
+    days: dict = {}
+    for study, grp, day, car, se in rows:
+        days.setdefault((study, grp), {})[day] = (car, se)
+    out: dict = {}
+    for (study, grp), got in days.items():
+        n = len(next(iter(got.values()))[1])  # horizon + 1
+        car = pd.Series({d: c for d, (c, _) in got.items()}).reindex(range(n)).ffill().fillna(0.0).tolist()
+        out.setdefault(study, {})[grp] = Stored(car, [got[d][1] if d in got else [None] * n for d in range(n)])
+    return out
 
 
 def group(label: str, quarter: pd.Series, x: np.ndarray) -> Group:
@@ -179,7 +221,7 @@ def halves(hypothesis: str, metric: str, stat: Callable, ev: pd.DataFrame, when:
 def curve_rows(study: str, groups: dict[str, Group]) -> list[tuple]:
     out = []
     for grp, g in groups.items():
-        out += [(study, grp, g.label, d, car, int(n)) for d, (car, n) in enumerate(zip(g.curve(), g.events())) if n]
+        out += [(study, grp, g.label, d, car, int(n), g.se(d)) for d, (car, n) in enumerate(zip(g.curve(), g.events())) if n]
     return out
 
 
@@ -271,22 +313,25 @@ def window_closed(data: Data, row: dict) -> bool:
 
 def announcement_premium(data: Data) -> tuple[list, list, list]:
     study = "announcement-premium"
-    w = cd.windows(data.px, cd.calendar(data.earnings))
-    traded = w[w.ret_trade.notna()].reset_index(drop=True)
-    groups = {"scheduled report": group("Before a scheduled report", traded.quarter, trade_paths(data.px, traded))}
     horizon = cd.BEFORE + cd.LATE + 1
+    groups, results, curves = data.stored.get(study), None, None
+    if groups is None:
+        w = cd.windows(data.px, cd.calendar(data.earnings))
+        traded = w[w.ret_trade.notna()].reset_index(drop=True)
+        groups = {"scheduled report": group("Before a scheduled report", traded.quarter, trade_paths(data.px, traded))}
 
-    tested, trade = cd.stat(w, "ret_a1"), cd.stat(w, "ret_trade")
-    metric = "Mean abnormal return, expected date - 6 sessions to report day +1"
-    rows = [
-        ("H-A1", f"{metric}, on-time reporters only (as tested)", tested, verdict(cd.verdict(tested, 1))),
-        ("H-A1 no hindsight", f"{metric}, late reporters kept and sold at expected date + 6 sessions", trade,
-         verdict(cd.verdict(trade, 1))),
-        ("bull", "Buying 6 sessions before the expected date, without hindsight", trade, "descriptive"),
-        *halves("H-A1", f"{metric} (as tested)", lambda e: cd.stat(e, "ret_a1"), w, w.report_date),
-    ]
-    results = result_rows(study, "Announcement premium", "Stocks rise into scheduled earnings reports",
-                          f"S&P 500 survivors, reports 2015-{data.day(data.last).year}", 100, rows)
+        tested, trade = cd.stat(w, "ret_a1"), cd.stat(w, "ret_trade")
+        metric = "Mean abnormal return, expected date - 6 sessions to report day +1"
+        rows = [
+            ("H-A1", f"{metric}, on-time reporters only (as tested)", tested, verdict(cd.verdict(tested, 1))),
+            ("H-A1 no hindsight", f"{metric}, late reporters kept and sold at expected date + 6 sessions", trade,
+             verdict(cd.verdict(trade, 1))),
+            ("bull", "Buying 6 sessions before the expected date, without hindsight", trade, "descriptive"),
+            *halves("H-A1", f"{metric} (as tested)", lambda e: cd.stat(e, "ret_a1"), w, w.report_date),
+        ]
+        results = result_rows(study, "Announcement premium", "Stocks rise into scheduled earnings reports",
+                              f"S&P 500 survivors, reports 2015-{data.day(data.last).year}", 100, rows)
+        curves = curve_rows(study, groups)
 
     now = cd.upcoming(data.earnings, data.sessions, data.last)
     matches = []
@@ -295,7 +340,7 @@ def announcement_premium(data: Data) -> tuple[list, list, list]:
         matches.append({"ticker": r.ticker, "event_date": data.day(r.entry), "side": "bull", "grp": "scheduled report",
                         "days_elapsed": max(data.last - r.entry, 0), "detail": f"Report expected about {day_month(expected)}",
                         "strength": None, "next_report": expected, "next_report_estimated": True})
-    return signal_rows(data, study, matches, groups, horizon, shares_only=True), results, curve_rows(study, groups)
+    return signal_rows(data, study, matches, groups, horizon, shares_only=True), results, curves
 
 
 # ---------------------------------------------------------------------------- price shocks
@@ -317,17 +362,20 @@ def price_shocks(data: Data) -> tuple[list, list, list]:
     found = ed.shock_events(data.px_index, data.earnings)
     ev = ed.attach_paths(data.px, found[["ticker", "date", "z", "earn_gap", "quarter", "decile"]], reports)
     sides = (("decile 1", 1, "bull", "After a large fall (decile 1)"), ("decile 10", 10, "bear", "After a large rise (decile 10)"))
-    groups = {grp: group(label, ev[ev.decile == d].quarter, rebase(ev[ev.decile == d], SHOCK_H, 1))
-              for grp, d, _, label in sides}
+    groups, results, curves = data.stored.get(study), None, None
+    if groups is None:
+        groups = {grp: group(label, ev[ev.decile == d].quarter, rebase(ev[ev.decile == d], SHOCK_H, 1))
+                  for grp, d, _, label in sides}
 
-    primary = decile_stat(ev)
-    metric = "drift_20, top minus bottom shock decile"
-    rows = [("H2", metric, primary, go_rule(primary, -1))]
-    rows += [(side, f"{label}: drift_20 from the close of day +1", cd.stat(ev[ev.decile == d], "drift_20"), "descriptive")
-             for _, d, side, label in sides]
-    rows += halves("H2", metric, decile_stat, ev, ev.date)
-    results = result_rows(study, "Price shocks away from earnings", "Price shocks away from earnings reverse",
-                          f"S&P 500 survivors, 2015-{data.day(data.last).year}", 110, rows)
+        primary = decile_stat(ev)
+        metric = "drift_20, top minus bottom shock decile"
+        rows = [("H2", metric, primary, go_rule(primary, -1))]
+        rows += [(side, f"{label}: drift_20 from the close of day +1", cd.stat(ev[ev.decile == d], "drift_20"), "descriptive")
+                 for _, d, side, label in sides]
+        rows += halves("H2", metric, decile_stat, ev, ev.date)
+        results = result_rows(study, "Price shocks away from earnings", "Price shocks away from earnings reverse",
+                              f"S&P 500 survivors, 2015-{data.day(data.last).year}", 110, rows)
+        curves = curve_rows(study, groups)
 
     cur = unreported(ev[ev.decile.isin([1, 10]) & (data.elapsed(ev.day0) < SHOCK_H)], reports)
     prices = data.prices[data.prices.ticker.isin(cur.ticker)].sort_values(["ticker", "date"])
@@ -347,7 +395,7 @@ def price_shocks(data: Data) -> tuple[list, list, list]:
     def closed(row):  # a report within SHOCK_GAP sessions would make it an earnings move, which the study leaves out
         return window_closed(data, row) or drift.add_sessions(row["event_date"], ed.SHOCK_GAP) >= row["next_report"]
 
-    return signal_rows(data, study, matches, groups, SHOCK_H, closed), results, curve_rows(study, groups)
+    return signal_rows(data, study, matches, groups, SHOCK_H, closed), results, curves
 
 
 # ---------------------------------------------------------------------------- dividend changes
@@ -371,16 +419,19 @@ def dividend_changes(data: Data) -> tuple[list, list, list]:
     ev = ed.dividend_events(data.px, data.divs)
     sides = (("raise top fifth", "bull", "Large raise (top fifth)"), ("cut >50%", "bear", "Cut of more than half"),
              ("cut 5-50%", "bear", "Cut of 5% to 50%"))
-    groups = {b: group(label, ev[ev.bucket == b].quarter, rebase(ev[ev.bucket == b], DIVIDEND_H, 1)) for b, _, label in sides}
+    groups, results, curves = data.stored.get(study), None, None
+    if groups is None:
+        groups = {b: group(label, ev[ev.bucket == b].quarter, rebase(ev[ev.bucket == b], DIVIDEND_H, 1)) for b, _, label in sides}
 
-    primary = big_cut_stat(ev)
-    metric = "drift_60 vs the average event, dividend cuts over 50%"
-    rows = [("H1", metric, primary, go_rule(primary, -1))]
-    rows += [(f"{side}: {b}", f"{label}: drift_60 from the close of day +1", cd.stat(ev[ev.bucket == b], "drift_60"), "descriptive")
-             for b, side, label in sides]
-    rows += halves("H1", metric, big_cut_stat, ev, ev.date)
-    results = result_rows(study, "Dividend changes", "Dividend cuts drift down, raises drift up",
-                          f"S&P 500 survivors, ex-dates 2015-{data.day(data.last).year}", 120, rows)
+        primary = big_cut_stat(ev)
+        metric = "drift_60 vs the average event, dividend cuts over 50%"
+        rows = [("H1", metric, primary, go_rule(primary, -1))]
+        rows += [(f"{side}: {b}", f"{label}: drift_60 from the close of day +1", cd.stat(ev[ev.bucket == b], "drift_60"), "descriptive")
+                 for b, side, label in sides]
+        rows += halves("H1", metric, big_cut_stat, ev, ev.date)
+        results = result_rows(study, "Dividend changes", "Dividend cuts drift down, raises drift up",
+                              f"S&P 500 survivors, ex-dates 2015-{data.day(data.last).year}", 120, rows)
+        curves = curve_rows(study, groups)
 
     side_of = {b: side for b, side, _ in sides}
     cur = ev[ev.bucket.isin(side_of) & (data.elapsed(ev.day0) < DIVIDEND_H)]
@@ -392,7 +443,7 @@ def dividend_changes(data: Data) -> tuple[list, list, list]:
         matches.append({"ticker": r.ticker, "event_date": r.day0.date(), "side": side_of[r.bucket], "grp": r.bucket,
                         "days_elapsed": days_elapsed, "strength": abs(float(r.grade)),
                         "detail": f"Dividend {word} {abs(r.grade):.0%}, {per_share(new / (1 + r.grade))} to {per_share(new)}"})
-    return signal_rows(data, study, matches, groups, DIVIDEND_H), results, curve_rows(study, groups)
+    return signal_rows(data, study, matches, groups, DIVIDEND_H), results, curves
 
 
 # ---------------------------------------------------------------------------- writing
@@ -401,8 +452,8 @@ def dividend_changes(data: Data) -> tuple[list, list, list]:
 ANOMALIES = {"announcement-premium": announcement_premium, "price-shocks": price_shocks, "dividend-changes": dividend_changes}
 
 
-def write(conn, anomaly: str, signals: list[dict], results: list[tuple], curves: list[tuple]) -> None:
-    """Replace one anomaly's matches and study rows in one transaction."""
+def write(conn, anomaly: str, signals: list[dict], results: list[tuple] | None, curves: list[tuple] | None) -> None:
+    """Replace one anomaly's matches and study rows in one transaction; None leaves the stored study as it is."""
     casts = {"chain": "%s::jsonb", "curve": "%s::float8[]", "drift_se": "%s::float8[]"}
     rows = [tuple(json.dumps(r[c]) if c == "chain" and r[c] is not None else r[c] for c in SIGNAL_COLUMNS) for r in signals]
     try:
@@ -410,6 +461,8 @@ def write(conn, anomaly: str, signals: list[dict], results: list[tuple], curves:
             for table, key, columns, values in (("drift.signals", "anomaly", SIGNAL_COLUMNS, rows),
                                                 ("drift.study_results", "study", RESULT_COLUMNS, results),
                                                 ("drift.study_curves", "study", CURVE_COLUMNS, curves)):
+                if values is None:
+                    continue
                 cur.execute(f"delete from {table} where {key} = %s", (anomaly,))
                 cur.executemany(f"insert into {table} ({', '.join(columns)}) values"
                                 f" ({', '.join(casts.get(c, '%s') for c in columns)})", values)
@@ -422,7 +475,9 @@ def write(conn, anomaly: str, signals: list[dict], results: list[tuple], curves:
 def run(conn, anomalies: dict | None = None, client=yf.Ticker) -> dict:
     """Each anomaly is replaced as a whole; one that fails keeps its previous rows, and the failures raise at the end."""
     started = time.monotonic()
-    data = load(conn, client)
+    # anomaly_local passes its own set, whose two extra studies need all the prices
+    stored = stored_studies(conn) if anomalies is None else {}
+    data = load(conn, client, stored)
     summary, failed = {}, []
     for name, compute in (anomalies or ANOMALIES).items():
         try:

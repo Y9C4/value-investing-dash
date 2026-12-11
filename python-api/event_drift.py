@@ -220,13 +220,16 @@ def check(e1: pd.DataFrame, e2: pd.DataFrame) -> list[str]:
     return f
 
 
-def load(conn, extend: bool = False) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """prices (in-universe plus the benchmark), earnings, dividends; with `extend`, the pre-2015 history.py parquet is spliced in."""
+def load(conn, extend: bool = False, days: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """prices (in-universe plus the benchmark), earnings, dividends; with `extend`, the pre-2015 history.py parquet is spliced in.
+    `days` limits the prices to that many calendar days up to the latest benchmark close."""
     uni = "(select ticker from raw.company_profile where in_universe)"
-    dw.refuse_live(conn)
+    if not days:
+        dw.refuse_live(conn)
+    recent = f" and date > (select max(date) from raw.daily_prices where ticker = '{BENCH}') - {days}" if days else ""
     out = []
     for q, cols in (
-        (f"select ticker, date, close::real, adj_close::real from raw.daily_prices where ticker = '{BENCH}' or ticker in {uni}",
+        (f"select ticker, date, close::real, adj_close::real from raw.daily_prices where (ticker = '{BENCH}' or ticker in {uni}){recent}",
          ["ticker", "date", "close", "adj_close"]),
         (f"select ticker, report_date from raw.earnings where ticker in {uni}", ["ticker", "report_date"]),
         (f"select ticker, ex_date, amount from raw.dividends where ticker in {uni}", ["ticker", "ex_date", "amount"]),

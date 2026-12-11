@@ -1,5 +1,6 @@
 """All five anomalies, with insider-trades and short-interest from local caches (FORM345_CACHE_DIR, SI_CACHE_DIR); not in the image.
-Writes to DATABASE_URL (default: the local database)."""
+Writes to DATABASE_URL (default: the local database). Against the live database it needs ALLOW_LIVE_BULK=1: it downloads
+the whole price table."""
 
 from __future__ import annotations
 

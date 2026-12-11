@@ -1,6 +1,8 @@
 """Anomaly matches: the no-hindsight announcement trade, curve indexing, sides, the chain cap and the writer, on synthetic frames."""
 
+import re
 from datetime import date
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -25,7 +27,7 @@ class Conn:
     def __init__(self):
         self.executed, self.commits, self.rollbacks = [], 0, 0
 
-    def cursor(self):
+    def cursor(self, **kw):
         return self
 
     def __enter__(self):
@@ -269,7 +271,7 @@ def test_at_most_15_chains_per_side_newest_then_strongest_and_each_ticker_once()
 
 def test_a_failing_anomaly_writes_nothing_and_does_not_stop_the_others(monkeypatch):
     conn = Conn()
-    monkeypatch.setattr(sig, "load", lambda c, client: None)
+    monkeypatch.setattr(sig, "load", lambda c, client, stored: None)
 
     def boom(_):
         raise ValueError("bad")
@@ -278,3 +280,90 @@ def test_a_failing_anomaly_writes_nothing_and_does_not_stop_the_others(monkeypat
         sig.run(conn, {"one": boom, "two": lambda _: ([], [], [])})
     assert conn.rollbacks == 1 and conn.commits == 1
     assert sum("delete from drift.signals" in q for q in conn.executed) == 1
+
+
+# ---------------------------------------------------------------------------- stored studies
+
+
+# early in a quarter: a shock 19 sessions old is in the previous one, so its decile comes from the one before that
+YEARS = pd.bdate_range(end="2026-10-27", periods=1300)
+
+
+class Db(Conn):
+    """The tables behind sig.run, in memory: what write() puts in is what stored_studies() reads next."""
+
+    info = SimpleNamespace(host="127.0.0.1")
+
+    def __init__(self, raw: dict[str, pd.DataFrame]):
+        super().__init__()
+        self.raw, self.price_rows = raw, []
+        self.tables = {"drift.signals": [], "drift.study_results": [], "drift.study_curves": []}
+
+    def execute(self, query, params=None):
+        table = query.split()[2]
+        self.tables[table] = [r for r in self.tables[table] if r[0] != params[0]]
+
+    def executemany(self, query, rows):
+        self.tables[query.split()[2]] += list(rows)
+
+    def answer(self, conn, query, params=None):
+        if "from drift.study_curves" in query:
+            return [(r[0], r[1], r[3], r[4], r[6]) for r in self.tables["drift.study_curves"]]
+        table = next((t for t in self.raw if f"from {t}" in query), None)
+        if table is None or "unnest" in query:  # rate, betas, vol ratios
+            return []
+        frame = self.raw[table]
+        if table == "raw.daily_prices":
+            if cut := re.search(r"\) - (\d+)$", query):
+                frame = frame[frame.date > frame.date.max() - pd.Timedelta(days=int(cut[1]))]
+            self.price_rows.append(len(frame))
+        if table == "raw.earnings" and "reported_eps" not in query:
+            frame = frame[["ticker", "report_date"]]
+        return list(frame.itertuples(index=False, name=None))
+
+
+def several_years() -> Db:
+    rng = np.random.default_rng(1)
+    tickers = [f"T{i:02d}" for i in range(40)]
+    returns = {t: rng.normal(0, 0.01, len(YEARS) - 1) for t in tickers}
+    returns["T00"][-4], returns["T01"][-9], returns["T02"][-20] = -0.2, 0.2, -0.2
+    reports, paid = [], []
+    for i, t in enumerate(tickers):
+        reports += [(t, day, float(rng.normal(1, 0.2))) for day in YEARS[-66 + i % 13 - 6::-65]]  # 364 days apart
+        amount = 1.0
+        for day in YEARS[-1 - i % 45::-63]:  # walking back in time
+            paid.append((t, day, amount))
+            amount /= rng.choice([1.0, 1.1, 1.25, 0.7, 0.4])
+    return Db({"raw.daily_prices": prices(returns, start=YEARS[0]), "raw.earnings": earnings(reports),
+               "raw.dividends": pd.DataFrame(paid, columns=["ticker", "ex_date", "amount"])})
+
+
+def run_signals(db: Db) -> dict:
+    sig.run(db, client=FakeTicker)
+    rows = (dict(zip(sig.SIGNAL_COLUMNS, r)) for r in db.tables["drift.signals"])
+    return {(r["anomaly"], r["ticker"], r["event_date"], r["side"]): r for r in rows}
+
+
+def test_a_run_on_stored_studies_writes_the_signals_a_run_on_all_history_does(monkeypatch):
+    monkeypatch.setattr(ed, "MIN_DECILE_EVENTS", 10)
+    monkeypatch.setattr(ed, "MIN_RAISES", 3)
+    db = several_years()
+    monkeypatch.setattr(sig.dw, "query", db.answer)
+    monkeypatch.setattr(sig.dw, "bulk", db.answer)
+
+    full = run_signals(db)
+    studies = [list(db.tables[t]) for t in ("drift.study_results", "drift.study_curves")]
+    assert {k[0] for k in full} == set(sig.ANOMALIES)
+    assert ("price-shocks", "T02", YEARS[-20].date(), "bull") in full
+
+    stored = run_signals(db)
+    all_rows, recent_rows = db.price_rows
+    assert all_rows == 41 * len(YEARS) and recent_rows < all_rows / 4
+    assert [db.tables[t] for t in ("drift.study_results", "drift.study_curves")] == studies  # not rewritten
+    assert stored.keys() == full.keys()
+    for key, row in full.items():
+        # a rolling standard deviation's last bits depend on where it started
+        assert stored[key] == row | {"strength": row["strength"] and pytest.approx(row["strength"])}, key
+
+    monkeypatch.setattr(sig, "WINDOW_DAYS", 200)  # too short for the quarter the oldest shock's decile comes from
+    assert run_signals(db).keys() != full.keys()
