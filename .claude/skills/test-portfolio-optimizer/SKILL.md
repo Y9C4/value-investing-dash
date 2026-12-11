@@ -26,7 +26,7 @@ per-sector) and not just sizes, and why a green sweep means something.
 
 ## Run
 
-Both servers must already be up (`pnpm dev` on :3000, `uvicorn` on :8000), pointed at the test database, never live.
+Both servers must already be up (`pnpm dev` on :3000, `uvicorn` on :8000), pointed at the test database, never live (start each through `.claude/testdb.sh`).
 
 The app rate-limits solves (10 a minute, 60 an hour per caller; `lib/rate-limit.ts`),
 and a sweep makes more than that, so most cases then fail with HTTP 429. Run it

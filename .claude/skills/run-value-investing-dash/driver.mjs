@@ -9,6 +9,7 @@
 //   placeholder=<placeholder text>    as a selector arg: resolves via page.getByPlaceholder()
 //   fill <selector>|<text>            fill input; selector and text separated by a pipe "|"
 //   press <key>                       press key on focused element
+//   viewport <width> [height]         resize the page (390 for a phone)
 //   screenshot <name>                 save PNG to outDir/name.png
 //   console                           print any page console errors seen so far
 //   sleep <ms>                        raw wait, use sparingly
@@ -77,6 +78,11 @@ try {
         const sel = rest.slice(0, sepIdx);
         const text = rest.slice(sepIdx + 1);
         await locatorFor(sel).first().fill(text, { timeout: 15000 });
+        break;
+      }
+      case "viewport": {
+        const [width, height = 900] = rest.split(" ").map(Number);
+        await page.setViewportSize({ width, height });
         break;
       }
       case "press":

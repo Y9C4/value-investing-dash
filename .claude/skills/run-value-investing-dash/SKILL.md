@@ -37,8 +37,8 @@ unset, the app renders a labelled sample universe. With them set (see
 error, not a fallback to the sample.
 
 **Use the test database, never live** (egress is capped, and dev mode does not cache reads). `.env.local` may
-point at live, so set `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321` and that stack's publishable key on the
-command line.
+point at live, so start the app with `.claude/testdb.sh pnpm dev` (from a worktree, use the main folder's full
+path to the script).
 
 ## Run (agent path)
 
@@ -91,6 +91,7 @@ Driver commands:
 | `waittext <text>` | wait for text to appear anywhere on the page |
 | `click <selector>` | click; selector can be CSS, `text=...`, `placeholder=...`, or Playwright engine syntax like `role=button[name="..."]` |
 | `fill <selector>\|<text>` | fill an input — selector and value are separated by a literal `\|` |
+| `viewport <width> [height]` | resize the page; use `viewport 390` for the phone check |
 | `press <key>` | press a key on the focused element |
 | `screenshot <name>` | full-page PNG to `<outDir>/<name>.png` |
 | `console` | print browser console errors collected so far |
