@@ -64,7 +64,7 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || "http://127.0.0.1:5
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 async function loadUniverse() {
-  if (!SUPABASE_KEY) throw new Error("Set NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (from .env) to read public.screener");
+  if (!SUPABASE_KEY) throw new Error("No NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: run the sweep through .claude/testdb.sh to read public.screener");
   const res = await fetch(
     `${SUPABASE_URL}/rest/v1/screener?select=ticker,sector,realised_return,volatility,pe_ratio`,
     { headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` } }

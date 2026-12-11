@@ -33,18 +33,17 @@ and a sweep makes more than that, so most cases then fail with HTTP 429. Run it
 against a server started with the limits raised, e.g. a production build:
 
 ```bash
-pnpm build && RATE_LIMIT_SOLVES_PER_MINUTE=10000 RATE_LIMIT_SOLVES_PER_HOUR=100000 npx next start -p 3100 &
-set -a; . ./.env.local; set +a   # the sweep reads public.screener with the publishable key
-WEB_URL=http://localhost:3100 node .claude/skills/test-portfolio-optimizer/sweep.mjs --quick
+.claude/testdb.sh pnpm build && RATE_LIMIT_SOLVES_PER_MINUTE=10000 RATE_LIMIT_SOLVES_PER_HOUR=100000 .claude/testdb.sh npx next start -p 3100 &
+WEB_URL=http://localhost:3100 .claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs --quick
 ```
 
 ```bash
-node .claude/skills/test-portfolio-optimizer/sweep.mjs --quick          # ~1 min, 12 cases
-node .claude/skills/test-portfolio-optimizer/sweep.mjs                  # full matrix, ~5 min
-node .claude/skills/test-portfolio-optimizer/sweep.mjs --mode api       # HTTP only, no browser
-node .claude/skills/test-portfolio-optimizer/sweep.mjs --mode ui        # browser only
-node .claude/skills/test-portfolio-optimizer/sweep.mjs --cases 100 --seed 3
-node .claude/skills/test-portfolio-optimizer/sweep.mjs --soak 600            # connection-age failures
+.claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs --quick          # ~1 min, 12 cases
+.claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs                  # full matrix, ~5 min
+.claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs --mode api       # HTTP only, no browser
+.claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs --mode ui        # browser only
+.claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs --cases 100 --seed 3
+.claude/testdb.sh node .claude/skills/test-portfolio-optimizer/sweep.mjs --soak 600            # connection-age failures
 ```
 
 | flag | meaning |
