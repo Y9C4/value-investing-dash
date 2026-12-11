@@ -131,7 +131,8 @@ export async function loadDriftSetups(ticker?: string, fresh?: boolean): Promise
 }
 
 // Throws on an empty read so unstable_cache stores nothing; fresh reads keep the 2MB bodies out of the data cache.
-async function readToday(): Promise<TodaySetup[]> {
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the stamp only keys the cache
+async function readToday(stamp: string | null): Promise<TodaySetup[]> {
   const [all, study] = await Promise.all([loadDriftSetups(undefined, true), loadDriftStudy(true)])
   if (!all.length || !study) throw new Error("no drift setups")
   return all.map((row) => toTodaySetup(row, study.curve))
@@ -139,10 +140,10 @@ async function readToday(): Promise<TodaySetup[]> {
 // unstable_cache rejects revalidate: 0, which is the development setting.
 const cachedToday = REVALIDATE_SECONDS === 0
   ? readToday
-  : unstable_cache(readToday, ["drift-today", "v4"], { revalidate: REVALIDATE_SECONDS, tags: [VALUATIONS_CACHE_TAG] })
+  : unstable_cache(readToday, ["drift-today", "v4"], { revalidate: 86400, tags: [VALUATIONS_CACHE_TAG] })
 
-/** Empty when Supabase is unconfigured or unreachable; cached for REVALIDATE_SECONDS otherwise. */
-export const loadTodaySetups = () => cachedToday().catch((): TodaySetup[] => [])
+/** Empty when Supabase is unconfigured or unreachable; cached per newest fetched_at, for a day. */
+export const loadTodaySetups = () => loadLatestRun().then((stamp) => cachedToday(stamp)).catch((): TodaySetup[] => [])
 
 /** When the newest snapshot run wrote: setups older than this were not refreshed by it. Null when there are none. */
 export async function loadLatestRun(): Promise<string | null> {
